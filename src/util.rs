@@ -165,7 +165,7 @@ const BOOLS: &[&str] = &[
     // positional argument — which is how `--semantic 查询词` used to lose its
     // query entirely.
     // output / behaviour
-    "json", "quiet", "raw", "compact", "verbose", "help", "activate", "recover", "rollback",
+    "json", "quiet", "raw", "compact", "verbose", "help", "activate", "recover", "rollback", "profile",
     // authorisation and safety
     "approve", "yes", "force", "hard", "dry-run", "apply",
     // scope switches

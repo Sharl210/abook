@@ -1,6 +1,7 @@
 //! Plane-aware CLI entry point backed by the same structured runtime as MCP.
 use crate::memory_plane;
 use crate::mcp_json;
+use crate::theme::{Algorithm, Config, InputMode, Request};
 use crate::util::*;
 
 fn emit(value: mcp_json::Value) -> R<i32> {
@@ -50,8 +51,108 @@ fn field_value(value: &mcp_json::Value, field: &str) -> Option<mcp_json::Value> 
     value.get(key).cloned()
 }
 
+fn theme_algorithm(a: &Args) -> R<Algorithm> {
+    match required(a, "algorithm")? {
+        "aplus" => Ok(Algorithm::APlus),
+        "aplusplus" => Ok(Algorithm::APlusPlus),
+        value => usage(format!("未知主题算法 `{value}`；可用 aplus/aplusplus")),
+    }
+}
+
+fn theme_input(a: &Args) -> R<InputMode> {
+    match required(a, "input")? {
+        "title" => Ok(InputMode::Title),
+        "full" => Ok(InputMode::Full),
+        value => usage(format!("未知主题输入模式 `{value}`；可用 title/full")),
+    }
+}
+
+fn theme_config(a: &Args) -> R<(Config, bool)> {
+    let algorithm = theme_algorithm(a)?;
+    let input = theme_input(a)?;
+    let mut config = Config::new(algorithm, input);
+    if let Some(value) = a.get("rank") {
+        config.rank = value.parse().map_err(|_| EE::Usage("--rank 必须是正整数".into()))?;
+        if config.rank == 0 { return usage("--rank 必须大于 0"); }
+    }
+    if let Some(value) = a.get("neighbors") {
+        config.neighbors = value.parse().map_err(|_| EE::Usage("--neighbors 必须是正整数".into()))?;
+        if config.neighbors == 0 { return usage("--neighbors 必须大于 0"); }
+    }
+    if let Some(value) = a.get("similarity") {
+        config.similarity = value.parse().map_err(|_| EE::Usage("--similarity 必须是 0 到 1 之间的数值".into()))?;
+        if !config.similarity.is_finite() || !(0.0..=1.0).contains(&config.similarity) {
+            return usage("--similarity 必须在 0 到 1 之间");
+        }
+    }
+    if let Some(value) = a.get("lexical-weight") {
+        config.lexical_weight = value.parse().map_err(|_| EE::Usage("--lexical-weight 必须是 0 到 1 之间的数值".into()))?;
+        if !config.lexical_weight.is_finite() || !(0.0..=1.0).contains(&config.lexical_weight) {
+            return usage("--lexical-weight 必须在 0 到 1 之间");
+        }
+    }
+    Ok((config, a.has("profile")))
+}
+
+fn cmd_theme_request(a: &Args, sub: &str, has_sub_position: bool) -> R<i32> {
+    if has_sub_position && a.pos.len() != 1 {
+        return usage(format!("memory {sub} 不接受多余位置参数"));
+    }
+    if !has_sub_position && !a.pos.is_empty() {
+        return usage(format!("{sub} 不接受位置参数；参数应使用具名选项"));
+    }
+    if !a.has("json") { return usage(format!("{sub} 必须显式传入 --json")); }
+    let mut allowed = vec!["root", "algorithm", "input", "rank", "neighbors", "similarity", "lexical-weight", "profile", "json"];
+    match sub {
+        "themes" => {},
+        "theme-search" => allowed.extend(["query", "limit", "per-page"]),
+        "theme-members" => allowed.push("id"),
+        _ => return usage(format!("未知 theme 子命令 `{sub}`；可用 themes/theme-search/theme-members")),
+    }
+    for key in a.kv.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return usage(format!("{sub} 不接受 --{key}"));
+        }
+    }
+
+    let (config, profile) = theme_config(a)?;
+    let request = match sub {
+        "themes" => Request::Themes,
+        "theme-search" => {
+            let query = required(a, "query")?;
+            let raw_limit = required(a, "limit")?;
+            let limit = raw_limit.parse::<usize>().map_err(|_| EE::Usage("--limit 必须是 1 到 100 的整数".into()))?;
+            if !(1..=100).contains(&limit) { return usage("--limit 必须在 1 到 100 之间"); }
+            Request::Search { query, limit }
+        }
+        "theme-members" => Request::Members { id: required(a, "id")? },
+        _ => unreachable!(),
+    };
+    let root = root(a);
+    let records = memory_plane::load_theme_records(&root, config.input == InputMode::Full)?;
+    emit(crate::theme::run(records, config, request, profile)?)
+}
+
+fn cmd_theme(a: &Args) -> R<i32> {
+    cmd_theme_request(a, &a.pos_or(0, ""), true)
+}
+
+pub fn cmd_theme_search(a: &Args) -> R<i32> {
+    cmd_theme_request(a, "theme-search", false)
+}
+
+pub fn cmd_theme_members(a: &Args) -> R<i32> {
+    cmd_theme_request(a, "theme-members", false)
+}
+
 pub fn cmd_memory(a: &Args) -> R<i32> {
     let sub = a.pos_or(0, "context");
+    if sub == "themes" {
+        return cmd_theme(a);
+    }
+    if ["algorithm", "input", "rank", "neighbors", "similarity", "lexical-weight", "profile"].iter().any(|key| a.has(key)) {
+        return usage("主题实验参数只适用于 memory themes/theme-search/theme-members");
+    }
     let root = root(a);
     match sub.as_str() {
         "init" => {

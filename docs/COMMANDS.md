@@ -49,6 +49,10 @@
 | `staging resolve <名> --decision 结论` | 结清一件：原文保留、结论追加、移入 `staging/closed/`；`--ref <记录ID>` 挂依据 |
 | `review [关键词]` | 晋升记录列表；`--show <名>` 读全文 |
 | `map [canonical\|candidate]` | 地图概览：分支数、路径数、收录时刻 |
+| `abook theme-search --algorithm aplus|aplusplus --input title|full --query 查询 --limit N --json` | 只读句云候选搜索；实验输入只来自 `long_term` / `episodic`，不写库 |
+| `abook theme-members --algorithm aplus|aplusplus --input title|full --id 记录ID --json` | 只读查看记录所属的句云主题；主题计算不写库 |
+
+`memory themes --algorithm aplus|aplusplus --input title|full --json` 输出四组合实验的主题簇；它只读下三层中的 `long_term` 和 `episodic`。`rules` 保持原有逐条标题路径，上三层和凭据库不参加主题计算。实验命令必须显式指定算法、输入模式和 `--json`；本轮结果不写缓存、不写回记忆记录。
 
 ### 搜索分级
 

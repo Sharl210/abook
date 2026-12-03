@@ -266,6 +266,115 @@ fn records_with_status(root: &Path, plane: Option<&str>, include_deleted: bool) 
 
 fn records(root: &Path, plane: Option<&str>) -> R<Vec<Value>> { records_with_status(root, plane, false) }
 
+fn theme_string_field(value: &Value, key: &str, path: &Path) -> R<String> {
+    match value.get(key) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(EE::Integrity(format!("主题读取记录缺少字符串字段 {key}: {}", path.display()))),
+    }
+}
+
+fn theme_status(value: &str, path: &Path) -> R<bool> {
+    match value {
+        "active" => Ok(true),
+        "deleted" => Ok(false),
+        _ => Err(EE::Integrity(format!("主题读取记录 status 无效: {}", path.display()))),
+    }
+}
+
+/// Read only active long_term/episodic records for the experimental theme CLI.
+/// Unlike the ordinary memory listing, this deliberately does not infer a missing
+/// status or identity from defaults, filenames, or another plane.
+pub fn load_theme_records(root: &str, full: bool) -> R<Vec<crate::theme::ThemeRecord>> {
+    let root = root_path(root)?;
+    let mut seen_ids = BTreeSet::new();
+    let mut output = Vec::new();
+    for plane in ["long_term", "episodic"] {
+        let dir = root.join("planes").join(plane).join("records");
+        let mut entries: Vec<_> = fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                return Err(EE::Integrity(format!("主题读取目录含符号链接: {}", path.display())));
+            }
+            if !meta.is_file() { continue; }
+            let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
+            if extension != "json" && extension != "md" { continue; }
+
+            let (id, title, content, active) = if extension == "json" {
+                let raw = fs::read_to_string(&path)?;
+                let value = mcp_json::parse(&raw).map_err(|error| EE::Integrity(format!("主题读取 JSON 无效 {}: {error}", path.display())))?;
+                let id = theme_string_field(&value, "id", &path)?;
+                let record_plane = theme_string_field(&value, "plane", &path)?;
+                if !valid_id(&id) || path.file_stem().and_then(|stem| stem.to_str()) != Some(id.as_str()) {
+                    return Err(EE::Integrity(format!("主题读取 record ID 与文件名不匹配: {}", path.display())));
+                }
+                if record_plane != plane {
+                    return Err(EE::Integrity(format!("主题读取 record plane 与目录不匹配: {}", path.display())));
+                }
+                let title = theme_string_field(&value, "title", &path)?;
+                let status = theme_string_field(&value, "status", &path)?;
+                let active = theme_status(&status, &path)?;
+                let content = if full { Some(theme_string_field(&value, "content", &path)?) } else { None };
+                (id, title, content, active)
+            } else {
+                let raw = fs::read_to_string(&path)?;
+                let record = crate::rec::Record::parse_str(&raw, &path, crate::rec::Lib::Canonical)?;
+                if !record.has("ID") || !record.has("TITLE") {
+                    return Err(EE::Integrity(format!(
+                        "主题读取旧格式记录缺少 ID/TITLE: {}",
+                        path.display()
+                    )));
+                }
+                let id = record.get("ID");
+                if !valid_id(&id) {
+                    return Err(EE::Integrity(format!(
+                        "主题读取旧格式 record ID 无效: {}",
+                        path.display()
+                    )));
+                }
+                if record.has("PLANE") && record.get("PLANE") != plane {
+                    return Err(EE::Integrity(format!(
+                        "主题读取 record plane 与目录不匹配: {}",
+                        path.display()
+                    )));
+                }
+                // Old migrated records may omit STATUS; the ordinary legacy
+                // reader defines that omission as active. Preserve that
+                // compatibility only in this read-only adapter.
+                let active = if !record.has("STATUS") {
+                    true
+                } else {
+                    let status = record.get("STATUS");
+                    if status.eq_ignore_ascii_case("active") {
+                        true
+                    } else if status.eq_ignore_ascii_case("deleted") {
+                        false
+                    } else {
+                        return Err(EE::Integrity(format!(
+                            "主题读取旧格式 status 无效: {}",
+                            path.display()
+                        )));
+                    }
+                };
+                let title = record.get("TITLE");
+                let content = if full { Some(record.body) } else { None };
+                (id, title, content, active)
+            };
+
+            if !seen_ids.insert(id.clone()) {
+                return Err(EE::Integrity(format!("主题读取发现重复 record ID: {id}")));
+            }
+            if active {
+                output.push(crate::theme::ThemeRecord { id, plane: plane.to_string(), title, content });
+            }
+        }
+    }
+    output.sort_by(|left, right| left.plane.cmp(&right.plane).then_with(|| left.id.cmp(&right.id)));
+    Ok(output)
+}
+
 fn preview(content: &str, max_chars: usize) -> (String, usize, bool) {
     let total_chars = content.chars().count();
     let value: String = content.chars().take(max_chars).collect();

@@ -47,6 +47,7 @@ mod mcp_registry;
 mod migration;
 mod memory_plane;
 mod cmd_memory;
+mod theme;
 mod txn;
 
 use std::io::IsTerminal;
@@ -131,6 +132,10 @@ fn help_text() -> String {
   memory <子命令>           显式六平面库：init/index/outline/context/paths/export/write/read/list/search/update/delete/restore；index 全量读常驻层正文，outline 只列按需层标题；格式标记根的常用旧入口也自动路由到六平面，旧根行为保留
       --plane soul|rules|profile|explicit|long_term|episodic
       --root PATH --id ID --title T --content TEXT --read-when W --query Q
+      memory themes --algorithm aplus|aplusplus --input title|full --json
+  theme-search --algorithm aplus|aplusplus --input title|full --query Q --limit N --json
+  theme-members --algorithm aplus|aplusplus --input title|full --id ID --json
+      句云实验只读 long_term/episodic；rules、上三层和凭据库不参加，不写回库
 
 ═══ MCP 主入口（新模型）═══
   mcp                       MCP stdio；现代客户端从 server/discover/tools/list 发现
@@ -1263,6 +1268,8 @@ fn routes() -> &'static [(&'static str, Handler)] {
         ("describe", cmd_branch::cmd_describe),
         // -- read
         ("memory", cmd_memory::cmd_memory),
+        ("theme-search", cmd_memory::cmd_theme_search),
+        ("theme-members", cmd_memory::cmd_theme_members),
         ("state", cmd_read::cmd_state),
         ("stats", cmd_read::cmd_stats),
         ("recall", cmd_read::cmd_recall),
