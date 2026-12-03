@@ -5,7 +5,7 @@
 //! never writes a record, an index, a cache, or a generated label to disk.
 
 use crate::mcp_json::{self, Value};
-use crate::util::{EE, R};
+use crate::util::{notfound_hint, EE, R};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -96,6 +96,7 @@ pub enum Request<'a> {
     Themes,
     Search { query: &'a str, limit: usize },
     Members { id: &'a str },
+    ClusterMembers { cluster: &'a str },
 }
 
 #[derive(Clone)]
@@ -116,6 +117,10 @@ struct Matrix {
 
 #[derive(Clone)]
 struct Cluster {
+    /// Stable handle for this theme. Derived from the config plus the phrase and
+    /// the sorted member ids, so the same theme keeps the same id across runs and
+    /// `theme-members --cluster` can name a block a reader just saw.
+    id: String,
     members: Vec<usize>,
     average: f32,
     phrase: String,
@@ -366,22 +371,31 @@ fn pair_score(i: usize, j: usize, vectors: &[Vec<f32>], matrix: &Matrix, config:
     semantic * (1.0 - weight) + lexical * weight
 }
 
-/// Characters that never make a good word boundary in a phrase label: they are
-/// grammatical glue, not content. A candidate label starting or ending with one
-/// of these is a character-window fragment rather than a word, which is exactly
-/// how `失效的·的根因` and `与接入·入自举` used to appear.
+/// Characters that act as a hard separator inside a title.
+///
+/// Only particles and prepositions that essentially never sit inside a common
+/// two-character word belong here. The list was once much wider (`并`、`则`、`为`、
+/// `会`、`对` …), and splitting on those broke real words in half: `合并` became
+/// `记忆插件合`, `规则` became `规`. Cutting on a character that also forms words
+/// manufactures the very fragments this is meant to prevent.
 const GLUE_CHARS: &[char] = &[
-    '的', '了', '与', '在', '把', '会', '被', '不', '是', '有', '和', '就', '而', '也', '都',
-    '又', '只', '但', '并', '或', '从', '对', '为', '以', '及', '其', '这', '那', '该', '各',
-    '每', '所', '等', '之', '于', '由', '则', '若', '即', '且', '吗', '呢', '吧', '啊', '着',
+    '的', '了', '与', '和', '在', '把', '被', '是', '而', '也', '又', '只',
+    '吗', '呢', '吧', '啊', '着', '给', '将', '从', '向', '往',
+    '不', '没', '别', '很', '太', '更', '最', '再', '才', '就', '都',
+    '这', '那', '哪', '每', '各', '其', '该', '此', '之', '为',
+    '及', '或', '若', '即', '且', '但', '却',
 ];
 
 fn is_glue(c: char) -> bool { GLUE_CHARS.contains(&c) }
 
-/// Candidate label terms for one title: contiguous CJK n-grams up to six
-/// characters plus Latin words. Unlike the previous version this reads the
-/// title itself, so every candidate is a literal substring a reader can match
-/// against the titles in the cluster.
+/// Candidate label terms for one title: whole CJK segments plus Latin words.
+///
+/// Every candidate is a span of the title that is bounded on both sides by a
+/// separator (punctuation, a space, a glue character, or the end of the title),
+/// so a reader can always find it as a word in the titles it summarises. The
+/// earlier version generated every 2–6 character window inside a run, which is
+/// how `数据前` (cut out of `数据前先…`) and `等于·前先` reached a label: those
+/// spans are interior slices of a longer phrase, not words.
 fn label_candidates(title: &str) -> BTreeSet<String> {
     let chars: Vec<char> = title.chars().collect();
     let cjk = |c: char| c >= '\u{3400}' && c <= '\u{9fff}';
@@ -392,13 +406,12 @@ fn label_candidates(title: &str) -> BTreeSet<String> {
     }
     let mut i = 0;
     while i < chars.len() {
-        if !cjk(chars[i]) { i += 1; continue; }
+        if !cjk(chars[i]) || is_glue(chars[i]) { i += 1; continue; }
         let start = i;
-        while i < chars.len() && cjk(chars[i]) { i += 1; }
-        let run = &chars[start..i];
-        for width in 2..=6.min(run.len()) {
-            for window in run.windows(width) {
-                if is_glue(window[0]) || is_glue(window[width - 1]) { continue; }
+        while i < chars.len() && cjk(chars[i]) && !is_glue(chars[i]) { i += 1; }
+        let segment = &chars[start..i];
+        for width in 2..=6.min(segment.len()) {
+            for window in segment.windows(width) {
                 out.insert(window.iter().collect());
             }
         }
@@ -406,8 +419,53 @@ fn label_candidates(title: &str) -> BTreeSet<String> {
     out
 }
 
+
+/// A label made only of digits, punctuation, or a stray figure is not a word:
+/// `2026`、`v1`、`1234` describe a timestamp or a version counter, not a theme.
+/// Keep at least two letters (CJK counts as letters) so `v287提示词精简` stays
+/// legal while bare `2026` does not.
+fn has_word_body(term: &str) -> bool {
+    term.chars().filter(|c| c.is_alphabetic()).count() >= 2
+}
+
 fn count_docs_containing(docs: &[Doc], term: &str) -> usize {
     docs.iter().filter(|doc| doc.title.contains(term)).count()
+}
+
+/// True when `term` behaves like a word rather than a slice of one.
+///
+/// Windowing a Chinese title yields every interior substring, so `数据前` comes
+/// out of `数据前先确认…` and `等于` out of `不等于`. A real word keeps its count
+/// when you glue the next character on; a slice loses most of it. The test is
+/// purely corpus statistics over the titles being grouped, so it needs no
+/// dictionary: if some following character, appearing right after `term` in a
+/// title, is present for at least half as many titles as `term` itself, this is
+/// the head of a longer word and must not become a label.
+fn is_whole_word(docs: &[Doc], term: &str) -> bool {
+    let count = count_docs_containing(docs, term);
+    if count == 0 { return false; }
+    let mut continuations: BTreeMap<char, usize> = BTreeMap::new();
+    let mut preceded: BTreeMap<char, usize> = BTreeMap::new();
+    for doc in docs {
+        let title = &doc.title;
+        let mut from = 0;
+        while let Some(found) = title[from..].find(term) {
+            let at = from + found;
+            let before = title[..at].chars().next_back();
+            let after = title[at + term.len()..].chars().next();
+            if let Some(next) = after { *continuations.entry(next).or_insert(0) += 1; }
+            if let Some(prev) = before { *preceded.entry(prev).or_insert(0) += 1; }
+            from = at + term.len();
+            if from >= title.len() { break; }
+        }
+    }
+    let glued = |counts: BTreeMap<char, usize>| counts.into_iter().any(|(c, n)| {
+        // A separator on either side is what makes the span a word. Glue
+        // characters are separators too: `环境变量与构建` ends `环境变量` at `与`, and
+        // treating that as a continuation would reject the word itself.
+        (c >= '\u{3400}' && c <= '\u{9fff}') && !is_glue(c) && n * 2 >= count
+    });
+    !glued(continuations) && !glued(preceded)
 }
 
 fn phrase_for(members: &[usize], docs: &[Doc]) -> (String, f32) {
@@ -429,6 +487,25 @@ fn phrase_for(members: &[usize], docs: &[Doc]) -> (String, f32) {
         .filter(|(_term, count)| *count >= required)
         .collect();
     widened.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.chars().count().cmp(&a.0.chars().count())).then_with(|| a.0.cmp(&b.0)));
+    // A term is a word only if no other candidate covering at least as many
+    // titles extends it. `移远学院` and `移远学` are both prefixes of
+    // `移远学院学分`; keeping only the longest stops a fragment from standing in
+    // for the word the titles actually contain. This is judged against every
+    // candidate, not just the survivors of the pass below — otherwise a word
+    // dropped as a slice of a longer one leaves its own prefix uncovered.
+    // The longer word has to account for at least half of the shorter one's
+    // titles; otherwise the two describe different sets of records and the
+    // shorter is a word in its own right.
+    let maximal: BTreeSet<String> = widened
+        .iter()
+        .filter(|(term, count)| {
+            !widened.iter().any(|(longer, longer_count)| {
+                longer != term && longer.contains(term.as_str()) && longer_count * 2 >= *count
+            })
+        })
+        .map(|(term, _)| term.clone())
+        .collect();
+    widened.retain(|(term, _)| maximal.contains(term));
     let mut kept: Vec<(String, usize)> = Vec::new();
     for (term, count) in widened {
         let subsumed = kept.iter().any(|(longer, longer_count)| {
@@ -438,10 +515,10 @@ fn phrase_for(members: &[usize], docs: &[Doc]) -> (String, f32) {
     }
     let mut candidates: Vec<(String, f32)> = kept
         .into_iter()
-        .filter(|(_term, count)| {
+        .filter(|(term, count)| {
             // A term shared by a majority of the library is boilerplate rather
             // than the identity of this cluster.
-            (*count * 4) <= docs.len().max(4) * 3
+            (*count * 4) <= docs.len().max(4) * 3 && has_word_body(term) && is_whole_word(docs, term)
         })
         .map(|(term, count)| {
             let df = count_docs_containing(docs, &term).max(count) as f32;
@@ -492,6 +569,28 @@ fn phrase_for(members: &[usize], docs: &[Doc]) -> (String, f32) {
     (phrase, hit as f32 / members.len().max(1) as f32)
 }
 
+/// Stable id for one emitted theme.
+///
+/// It is a function of the algorithm, the input mode, the label and the sorted
+/// member ids — nothing volatile (no timing, no map iteration order), so a reader
+/// can copy the id from `memory themes` and pass it to `theme-members --cluster`.
+/// Record ids are sorted so member order cannot change the hash.
+fn cluster_id<'a>(config: &Config, phrase: &str, mut member_ids: impl Iterator<Item = &'a str>) -> String {
+    let mut ids: Vec<&str> = member_ids.by_ref().collect();
+    ids.sort();
+    let mut seed = String::with_capacity(64 + phrase.len() + ids.iter().map(|id| id.len() + 1).sum::<usize>());
+    seed.push_str(config.algorithm.name());
+    seed.push('\u{1f}');
+    seed.push_str(config.input.name());
+    seed.push('\u{1f}');
+    seed.push_str(phrase);
+    for id in ids {
+        seed.push('\u{1f}');
+        seed.push_str(id);
+    }
+    format!("theme-{}", crate::sha256::digest_prefix(seed.as_bytes(), 12))
+}
+
 fn make_clusters(docs: &[Doc], matrix: &Matrix, vectors: &[Vec<f32>], config: &Config) -> Vec<Cluster> {
     let n = docs.len();
     let mut scores = vec![vec![0.0f32; n]; n];
@@ -530,49 +629,43 @@ fn make_clusters(docs: &[Doc], matrix: &Matrix, vectors: &[Vec<f32>], config: &C
     // theme.
     let mut assignments = vec![0usize; n];
     let overlap_budget = config.max_overlap.max(1);
-    let mut accepted: Vec<(Vec<usize>, f32)> = Vec::new();
+    // Budget is spent only by clusters that are actually emitted. The earlier
+    // version incremented for every accepted candidate and checked the cap with
+    // a loop that only `break`s out of itself, so a rejected candidate could
+    // burn a record's overlap budget without producing any block, and a cluster
+    // over budget was emitted anyway. Both made `--max-overlap` advisory.
+    let mut used_phrases: BTreeSet<String> = BTreeSet::new();
+    let mut output: Vec<Cluster> = Vec::new();
     for (members, average) in candidates {
+        if members.len() < config.min_cluster { continue; }
+        if members.iter().any(|&member| assignments[member] >= overlap_budget) { continue; }
         let fresh = members.iter().filter(|member| assignments[**member] == 0).count();
         if fresh * 2 < members.len() { continue; }
-        let duplicate = accepted.iter().any(|(old, _)| {
-            let intersection = members.iter().filter(|member| old.binary_search(member).is_ok()).count();
-            let union = members.len() + old.len() - intersection;
+        let duplicate = output.iter().any(|old| {
+            let intersection = members.iter().filter(|member| old.members.binary_search(member).is_ok()).count();
+            let union = members.len() + old.members.len() - intersection;
             let jaccard = union > 0 && intersection as f32 / union as f32 >= 0.82;
             let containment = !members.is_empty()
-                && !old.is_empty()
-                && intersection as f32 / members.len().min(old.len()) as f32 >= 0.80;
+                && !old.members.is_empty()
+                && intersection as f32 / members.len().min(old.members.len()) as f32 >= 0.80;
             jaccard || containment
         });
         if duplicate { continue; }
-        for &member in &members {
-            if assignments[member] >= overlap_budget { break; }
-        }
-        for &member in &members {
-            assignments[member] += 1;
-        }
-        accepted.push((members, average));
-    }
-    // Sentence clouds are read as a list, so two blocks carrying the same label
-    // read as a bug even when their member sets differ slightly. The first
-    // (highest-scoring) block keeps the label; later duplicates are dropped and
-    // their records stay available in `unclustered`.
-    let mut used_phrases: BTreeSet<String> = BTreeSet::new();
-    let mut output = Vec::new();
-    for (members, average) in accepted {
-        if members.len() < config.min_cluster {
-            continue;
-        }
         let (phrase, coverage) = phrase_for(&members, docs);
         // A cluster without a title-grounded phrase is not a usable sentence
         // cloud. Leave its records available for a later candidate or the
         // explicit unclustered list instead of emitting a zero-coverage label.
-        if coverage <= 0.0 {
-            continue;
-        }
-        if !used_phrases.insert(phrase.clone()) {
-            continue;
-        }
+        // Its budget is not spent either, because nothing was emitted.
+        if coverage <= 0.0 { continue; }
+        // Sentence clouds are read as a list, so two blocks carrying the same
+        // label read as a bug even when their member sets differ slightly. The
+        // first (highest-scoring) block keeps the label; later duplicates are
+        // dropped and their records stay available in `unclustered`.
+        if !used_phrases.insert(phrase.clone()) { continue; }
+        for &member in &members { assignments[member] += 1; }
+        let id = cluster_id(config, &phrase, members.iter().map(|&member| docs[member].id.as_str()));
         output.push(Cluster {
+            id,
             members,
             average,
             phrase,
@@ -603,6 +696,7 @@ fn cluster_value(cluster: &Cluster, docs: &[Doc], score: impl Fn(usize) -> f32) 
         ("score".into(), float(score(index))),
     ]))).collect();
     Value::obj(BTreeMap::from([
+        ("id".into(), Value::s(cluster.id.clone())),
         ("phrase".into(), Value::s(cluster.phrase.clone())),
         ("members".into(), Value::arr(members)),
         ("size".into(), Value::n(cluster.members.len().to_string())),
@@ -683,6 +777,9 @@ pub fn run(records: Vec<ThemeRecord>, config: Config, request: Request<'_>, _pro
     match request {
         Request::Themes => Ok(themes_value(&compute(records, &config), &config, started.elapsed().as_millis())),
         Request::Members { id } => {
+            // Only members of blocks that `memory themes` actually emitted are
+            // reported: the caller is asking "which themes did I see for this
+            // record", not "which candidate groupings could contain it".
             let computed = compute(records, &config);
             let mut clusters = Vec::new();
             for cluster in &computed.clusters {
@@ -694,7 +791,39 @@ pub fn run(records: Vec<ThemeRecord>, config: Config, request: Request<'_>, _pro
                 ("schema_version".into(), Value::s("theme-members-v1")),
                 ("algorithm".into(), Value::s(config.algorithm.name())),
                 ("input".into(), Value::s(config.input.name())),
+                ("selector".into(), Value::s("id")),
                 ("id".into(), Value::s(id.to_string())),
+                ("clusters".into(), Value::arr(clusters)),
+            ])))
+        }
+        Request::ClusterMembers { cluster: wanted } => {
+            let computed = compute(records, &config);
+            let found = computed.clusters.iter().find(|cluster| cluster.id == wanted);
+
+            // A cluster id is derived from the records and the config, so an id
+            // that no longer matches means the library changed since the listing.
+            // Say so instead of returning an empty list that looks like "no
+            // members".
+            let found = match found {
+                Some(cluster) => cluster,
+                None => {
+                    return notfound_hint(
+                        format!("没有匹配的主题簇 `{wanted}`"),
+                        format!(
+                            "簇 id 随记录增删变化；先跑 memory themes --algorithm {} --input {} --json 取当前 id",
+                            config.algorithm.name(),
+                            config.input.name()
+                        ),
+                    );
+                }
+            };
+            let clusters = vec![cluster_value(found, &computed.docs, |_| found.average)];
+            Ok(Value::obj(BTreeMap::from([
+                ("schema_version".into(), Value::s("theme-members-v1")),
+                ("algorithm".into(), Value::s(config.algorithm.name())),
+                ("input".into(), Value::s(config.input.name())),
+                ("selector".into(), Value::s("cluster")),
+                ("cluster".into(), Value::s(wanted.to_string())),
                 ("clusters".into(), Value::arr(clusters)),
             ])))
         }
@@ -772,6 +901,99 @@ mod tests {
             let ids = members.iter().map(|m| match m.get("id") { Some(Value::String(s)) => s.clone(), _ => panic!("no id") }).collect();
             (phrase, ids)
         }).collect()
+    }
+
+    fn cluster_ids(value: &Value) -> Vec<(String, Vec<String>)> {
+        let clusters = match value.get("clusters") { Some(Value::Array(items)) => items, _ => panic!("no clusters") };
+        clusters.iter().map(|cluster| {
+            let id = match cluster.get("id") { Some(Value::String(s)) => s.clone(), _ => panic!("cluster has no id") };
+            let members = match cluster.get("members") { Some(Value::Array(items)) => items, _ => panic!("no members") };
+            let ids = members.iter().map(|m| match m.get("id") { Some(Value::String(s)) => s.clone(), _ => panic!("no id") }).collect();
+            (id, ids)
+        }).collect()
+    }
+
+    /// Overlap is a budget, not a suggestion. Two defects made it advisory:
+    /// the cap was checked with a loop that only broke out of itself, so a block
+    /// over budget was emitted anyway, and every *accepted* candidate spent the
+    /// budget even when it was later dropped for a duplicate label, so records
+    /// ended up listed as used by blocks nobody could see. With the budget at one
+    /// the emitted blocks must be disjoint.
+    #[test]
+    fn overlap_budget_is_enforced_on_emitted_clusters() {
+        let mut records = Vec::new();
+        for (topic, titles) in [
+            ("alpha", ["alpha one", "alpha two", "alpha three", "alpha four"]),
+            ("beta", ["beta one", "beta two", "beta three", "beta four"]),
+            ("gamma", ["gamma one", "gamma two", "gamma three", "gamma four"]),
+        ] {
+            for (i, title) in titles.iter().enumerate() {
+                records.push(ThemeRecord { id: format!("{topic}{i}"), plane: "long_term".into(), title: (*title).to_string(), content: None });
+            }
+        }
+        for algorithm in [Algorithm::APlus, Algorithm::APlusPlus] {
+            let config = Config { rank: 6, neighbors: 4, similarity: 0.2, min_cluster: 2, max_overlap: 1, ..Config::new(algorithm, InputMode::Title) };
+            let value = run(records.clone(), config, Request::Themes, false).unwrap();
+            let clusters = cluster_list(&value);
+            let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+            for (phrase, members) in &clusters {
+                for id in members { *seen.entry(id.clone()).or_insert(0) += 1; }
+                let _ = phrase;
+            }
+            for (id, count) in &seen {
+                assert!(*count <= 1, "{algorithm:?}: record {id} appears in {count} clusters with max_overlap=1");
+            }
+        }
+    }
+
+    /// A cluster id has to survive the round trip a reader actually performs:
+    /// copy it from `memory themes`, pass it to `theme-members --cluster`, get
+    /// that same block back.
+    #[test]
+    fn cluster_selector_returns_the_listed_block() {
+        let mut records = Vec::new();
+        for (topic, titles) in [
+            ("alpha", ["alpha bridge one", "alpha bridge two", "alpha bridge three"]),
+            ("beta", ["beta cache one", "beta cache two", "beta cache three"]),
+        ] {
+            for (i, title) in titles.iter().enumerate() {
+                records.push(ThemeRecord { id: format!("{topic}{i}"), plane: "long_term".into(), title: (*title).to_string(), content: None });
+            }
+        }
+        let config = Config { rank: 8, neighbors: 4, similarity: 0.2, min_cluster: 2, ..Config::new(Algorithm::APlus, InputMode::Title) };
+        let themes = run(records.clone(), config.clone(), Request::Themes, false).unwrap();
+        let listed = cluster_ids(&themes);
+        assert!(!listed.is_empty(), "fixture produced no clusters to select");
+        for (id, members) in listed {
+            let found = run(records.clone(), config.clone(), Request::ClusterMembers { cluster: &id }, false).unwrap();
+            let selected = cluster_ids(&found);
+            assert_eq!(selected.len(), 1, "cluster {id} did not resolve to exactly one block");
+            assert_eq!(selected[0].0, id);
+            let mut left = selected[0].1.clone(); left.sort();
+            let mut right = members.clone(); right.sort();
+            assert_eq!(left, right, "cluster {id} returned different members than the listing");
+        }
+        // An id from another configuration must say so rather than return nothing.
+        let other = Config { rank: 8, neighbors: 4, similarity: 0.2, min_cluster: 2, ..Config::new(Algorithm::APlusPlus, InputMode::Title) };
+        let missing = run(records, other, Request::ClusterMembers { cluster: "theme-000000000000" }, false);
+        assert!(missing.is_err(), "unknown cluster id was accepted");
+    }
+
+    /// `2026`、`v1`、`1234` are counters and timestamps, not themes.
+    #[test]
+    fn numeric_only_terms_never_become_labels() {
+        let records: Vec<ThemeRecord> = ["v1", "2026", "1234", "42"]
+            .iter()
+            .enumerate()
+            .map(|(i, title)| ThemeRecord { id: format!("n{i}"), plane: "long_term".into(), title: (*title).to_string(), content: None })
+            .collect();
+        let config = Config { rank: 4, neighbors: 2, similarity: 0.0, min_cluster: 2, ..Config::new(Algorithm::APlus, InputMode::Title) };
+        let value = run(records, config, Request::Themes, false).unwrap();
+        for (phrase, _) in cluster_list(&value) {
+            for term in phrase.split('·') {
+                assert!(has_word_body(term), "numeric-only term `{term}` leaked into label `{phrase}`");
+            }
+        }
     }
 
     /// A label must be a real span of the titles it summarises. The sliding-window

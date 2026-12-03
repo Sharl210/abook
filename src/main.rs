@@ -134,7 +134,7 @@ fn help_text() -> String {
       --root PATH --id ID --title T --content TEXT --read-when W --query Q
       memory themes --algorithm aplus|aplusplus --input title|full --json
   theme-search --algorithm aplus|aplusplus --input title|full --query Q --limit N --json
-  theme-members --algorithm aplus|aplusplus --input title|full --id ID --json
+  theme-members --algorithm aplus|aplusplus --input title|full --id ID|--cluster 簇ID --json
       句云实验只读 long_term/episodic；rules、上三层和凭据库不参加，不写回库
 
 ═══ MCP 主入口（新模型）═══

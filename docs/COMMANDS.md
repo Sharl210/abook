@@ -51,8 +51,9 @@
 | `map [canonical\|candidate]` | 地图概览：分支数、路径数、收录时刻 |
 | `abook theme-search --algorithm aplus|aplusplus --input title|full --query 查询 --limit N --json` | 只读句云候选搜索；实验输入只来自 `long_term` / `episodic`，不写库 |
 | `abook theme-members --algorithm aplus|aplusplus --input title|full --id 记录ID --json` | 只读查看记录所属的句云主题；主题计算不写库 |
+| `abook theme-members --algorithm aplus|aplusplus --input title|full --cluster 簇ID --json` | 只读查看某个主题簇的成员；簇 ID 取自 `memory themes` 输出中的 `clusters[].id` |
 
-`memory themes --algorithm aplus|aplusplus --input title|full --json` 输出四组合实验的主题簇；它只读下三层中的 `long_term` 和 `episodic`。`rules` 保持原有逐条标题路径，上三层和凭据库不参加主题计算。实验命令必须显式指定算法、输入模式和 `--json`；本轮结果不写缓存、不写回记忆记录。
+`memory themes --algorithm aplus|aplusplus --input title|full --json` 输出四组合实验的主题簇，每个簇带一个 `id`（由算法、输入模式和簇成员推导，记录不变时重复运行保持一致）；它只读下三层中的 `long_term` 和 `episodic`。`rules` 保持原有逐条标题路径，上三层和凭据库不参加主题计算。实验命令必须显式指定算法、输入模式和 `--json`；本轮结果不写缓存、不写回记忆记录。
 
 ### 搜索分级
 

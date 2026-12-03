@@ -51,7 +51,7 @@ pub const SPEC: &[(&str, &str, &str, &str, &str)] = &[
     ("spec", "root", "json", "取回被抽离的规范全文；不带名字列目录", "plan"),
     ("memory", "root,plane,id,title,field,content,body,body-file,read-when,query,pattern,into,status,kind,context,expect-revision,expect-into-revision,to-plane,separator,limit,offset,per-page,page,algorithm,input,rank,neighbors,similarity,lexical-weight", "json,stdin,regex,include-deleted,deleted,full,profile", "六个普通记忆平面的结构化读写、索引、检索、导出和版本更新；另含显式实验主题命令", "themes --algorithm aplus --input title --json"),
      ("theme-search", "root,algorithm,input,rank,neighbors,similarity,lexical-weight,query,limit,per-page", "json,profile", "只读语义主题搜索实验", "--algorithm aplus --input title --query 查询 --limit 10 --json"),
-     ("theme-members", "root,algorithm,input,rank,neighbors,similarity,lexical-weight,id", "json,profile", "只读语义主题成员查询实验", "--algorithm aplusplus --input full --id ID --json"),
+     ("theme-members", "root,algorithm,input,rank,neighbors,similarity,lexical-weight,id,cluster", "json,profile", "只读语义主题成员查询实验；--id 按记录、--cluster 按主题簇，二选一", "--algorithm aplusplus --input title --cluster theme-0123456789ab --json"),
      ("state", "", "json", "库状态", ""),
     ("paths", "", "json", "各目录绝对路径", ""),
     ("budget", "", "json", "读取量估算", ""),

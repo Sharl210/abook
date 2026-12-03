@@ -106,7 +106,7 @@ fn cmd_theme_request(a: &Args, sub: &str, has_sub_position: bool) -> R<i32> {
     match sub {
         "themes" => {},
         "theme-search" => allowed.extend(["query", "limit", "per-page"]),
-        "theme-members" => allowed.push("id"),
+        "theme-members" => allowed.extend(["id", "cluster"]),
         _ => return usage(format!("未知 theme 子命令 `{sub}`；可用 themes/theme-search/theme-members")),
     }
     for key in a.kv.keys() {
@@ -125,7 +125,15 @@ fn cmd_theme_request(a: &Args, sub: &str, has_sub_position: bool) -> R<i32> {
             if !(1..=100).contains(&limit) { return usage("--limit 必须在 1 到 100 之间"); }
             Request::Search { query, limit }
         }
-        "theme-members" => Request::Members { id: required(a, "id")? },
+        "theme-members" => match (a.get("id"), a.get("cluster")) {
+            (Some(id), None) => Request::Members { id },
+            (None, Some(cluster)) => Request::ClusterMembers { cluster },
+            (Some(_), Some(_)) => return usage("theme-members 只能二选一：--id 记录ID 或 --cluster 主题簇ID"),
+            (None, None) => return usage_hint(
+                "theme-members 需要 --id 或 --cluster",
+                "记录所属主题用 --id；某个簇的成员用 --cluster，id 取自 memory themes 的 clusters[].id",
+            ),
+        },
         _ => unreachable!(),
     };
     let root = root(a);
