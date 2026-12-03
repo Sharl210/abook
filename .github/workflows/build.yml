@@ -148,6 +148,8 @@ jobs:
         run: cargo build --release
       - name: MCP stdio smoke
         run: python3 tests/mcp_stdio.py target/release/abook
+      - name: 六平面句云与原文回读
+        run: python3 tests/theme_cli_roundtrip.py target/release/abook
       - name: selftest 输出管道一致性回归
         run: python3 tests/selftest_output.py target/release/abook
       - name: 事务回滚原子性回归
@@ -946,13 +948,10 @@ jobs:
 
   # ---------------------------------------------------------------- Release
   release:
-    needs: [linux, android, windows, macos]
-    # needs.*.result is 'skipped' for every matrix when `only` narrows the run
-    # to a single target -- that is a valid retry path, not a publish, so the
-    # release must be skipped rather than fail on an empty dist/ directory.
-    # A narrowed retry (`only`) builds one platform; publishing from it would
-    # overwrite the release with a single asset and trip the count check.
-    if: always() && !cancelled() && !inputs.only && contains(needs.*.result, 'success') && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    needs: [tests, linux, android, windows, macos]
+    # A full release requires both the tests and every platform build to pass.
+    # A narrowed retry (`only`) builds fewer targets and must not publish.
+    if: always() && !cancelled() && !inputs.only && needs.tests.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

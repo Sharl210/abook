@@ -89,6 +89,18 @@ MCP 客户端优先通过 `server/discover`、`tools/list` 和 `memory_help` 发
 
 完整清单 `abook commands`，单条契约 `abook describe <命令>`。
 
+### 句云
+
+从长期事实和事件记录的标题生成一组主题。只读、不写回；规则、常驻记忆和凭据不参与。
+
+```sh
+abook memory themes --root ROOT --algorithm aplusplus --input title --json
+abook theme-members --root ROOT --algorithm aplusplus --input title --cluster 簇ID --json
+abook memory read --root ROOT --id 记录ID --json
+```
+
+簇 ID 取自 `clusters[].id`，用生成时相同的参数展开；库内容变动后，如旧 ID 不再存在，重新取句云即可。未归组的记录照常可搜索。
+
 ## 写入与并发
 
 新 MCP 记忆直接按平面写入，不需要人工批准；更新、软删除和恢复使用 `expected_revision` 做冲突保护。批量维护使用 `memory_batch_preview`、`memory_batch_apply`、`memory_batch_status` 和 `memory_batch_rollback`。
