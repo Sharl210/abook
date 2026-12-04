@@ -27,10 +27,50 @@ fn file_meta(path: &Path) -> (Option<u64>, i64) {
     }
 }
 
+fn search(a: &Args, root: &Path) -> R<i32> {
+    use crate::mcp_json::{stringify, Value};
+    use crate::memory_plane::{panel_relevance, panel_terms, panel_text};
+    use std::io::Read;
+    let object = |entries: Vec<(&str, Value)>| Value::obj(entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    if a.pos.len() != 1 || a.kv.keys().any(|key| !["root", "query", "stdin", "per-page", "limit", "offset", "page", "json", "metadata-only"].contains(&key.as_str())) {
+        return usage("vault search 仅接受 --query 或 --stdin、--per-page/--limit、--offset/--page、--root、--json 和 --metadata-only");
+    }
+    let mut input = String::new();
+    let query = match (a.get("query"), a.has("stdin")) {
+        (Some(value), false) => panel_text(value),
+        (None, true) => { std::io::stdin().read_to_string(&mut input)?; panel_text(&input) }
+        _ => return usage("vault search 需要 --query 或 --stdin（二选一）"),
+    };
+    if query.is_empty() { return usage("vault search 需要非空查询词"); }
+    let (limit, offset) = crate::cmd_memory::search_page_args(a)?;
+    let terms = panel_terms(&query);
+    let (entries, unreadable) = scan_vault_search(root)?;
+    let mut hits: Vec<_> = entries.into_iter().filter(|e| e.ident != LEDGER_ID).filter_map(|e| {
+        panel_relevance(&query, &terms, &[&e.ident, &e.purpose, &e.body]).map(|rank| (rank, e))
+    }).collect();
+    hits.sort_by(|(a, e), (b, f)| a.cmp(b).then_with(|| e.ident.cmp(&f.ident)));
+    let total = hits.len();
+    let offset = offset.min(total);
+    let items = hits.into_iter().skip(offset).take(limit).map(|(_, e)| {
+        let (bytes, _) = file_meta(&e.path);
+        let mut row = vec![("ident", Value::s(e.ident)), ("purpose", Value::s(e.purpose)),
+            ("bytes", Value::n(bytes.unwrap_or(0).to_string())), ("verified", Value::b(e.verified))];
+        if !a.has("metadata-only") { row.push(("body", Value::s(e.body))); }
+        object(row)
+    }).collect();
+    crate::say_line!("{}", stringify(&object(vec![
+        ("format", Value::s("abook.vault.search.v1")), ("items", Value::arr(items)),
+        ("total", Value::n(total.to_string())), ("limit", Value::n(limit.to_string())),
+        ("offset", Value::n(offset.to_string())), ("unreadable", Value::n(unreadable.len().to_string())),
+    ])));
+    Ok(0)
+}
+
 pub fn run(a: &Args) -> R<i32> {
     let root = resolve_root(a);
     let sub = a.pos_or(0, "list");
     match sub.as_str() {
+        "search" => search(a, &root),
         "list" | "ls" => {
             let entries = list_entries(&root);
             if a.has("json") {
@@ -556,7 +596,7 @@ pub fn run(a: &Args) -> R<i32> {
 /// "unknown subcommand".
 pub fn known_subcommands() -> &'static [&'static str] {
     &[
-        "list", "ls", "get", "read", "show", "put", "set", "add", "rm", "del",
+        "list", "ls", "search", "get", "read", "show", "put", "set", "add", "rm", "del",
         "delete", "ledger", "repair", "verify", "names", "reconcile", "lint",
         "export", "import", "rekey",
     ]

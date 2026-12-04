@@ -42,6 +42,18 @@ fn page_args(a: &Args) -> (usize, usize) {
     (limit, offset)
 }
 
+pub(crate) fn search_page_args(a: &Args) -> R<(usize, usize)> {
+    let parse = |key: &str| -> R<Option<usize>> {
+        a.get(key).map(|value| value.parse().map_err(|_| EE::Usage(format!("--{key} 必须是非负整数")))).transpose()
+    };
+    let limit = parse("per-page")?.unwrap_or(20);
+    if !(1..=500).contains(&limit) { return usage("--per-page/--limit 必须在 1 到 500 之间"); }
+    let offset = if let Some(offset) = parse("offset")? { offset } else {
+        parse("page")?.unwrap_or(1).saturating_sub(1).saturating_mul(limit)
+    };
+    Ok((limit, offset))
+}
+
 fn field_value(value: &mcp_json::Value, field: &str) -> Option<mcp_json::Value> {
     let key = match field.to_ascii_uppercase().as_str() {
         "ID" => "id", "TITLE" => "title", "BODY" | "MEMORY_BODY" => "content",
@@ -213,6 +225,13 @@ pub fn cmd_memory(a: &Args) -> R<i32> {
                 a.has("regex"),
                 a.has("full"),
             )?)
+        }
+        "panel-search" => {
+            if a.pos.len() != 1 || a.kv.keys().any(|key| !["root", "query", "per-page", "limit", "per_page", "perpage", "count", "n", "offset", "page", "p", "json"].contains(&key.as_str())) {
+                return usage("memory panel-search 仅接受 --query、--per-page、--limit、--offset、--root 和 --json");
+            }
+            let (limit, offset) = search_page_args(a)?;
+            emit(memory_plane::panel_search(&root, required(a, "query")?, limit, offset)?)
         }
         "grep" => emit(memory_plane::grep(
             &root,

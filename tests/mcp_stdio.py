@@ -380,6 +380,11 @@ def test_memory_tools():
         assert empty_init["result"]["isError"] is False, empty_init
         vault_probe = send(p, request("m0-vault", "tools/call", {"name": "abook_vault_put", "arguments": {"root": empty_root, "ident": "marker-regression", "purpose": "test only", "body": "dummy"}}))
         assert vault_probe["result"]["isError"] is False, vault_probe
+        vault_search = send(p, request("m0-vault-search", "tools/call", {"name": "abook_vault_search", "arguments": {"root": empty_root, "query": "dummy"}}))
+        assert vault_search["result"]["isError"] is False, vault_search
+        assert vault_search["result"]["structuredContent"]["items"][0]["body"] == "dummy", vault_search
+        ordinary = send(p, request("m0-memory-search", "tools/call", {"name": "memory_search", "arguments": {"root": empty_root, "query": "dummy"}}))
+        assert ordinary["result"]["structuredContent"]["items"] == [], ordinary
         assert not os.path.exists(os.path.join(empty_root, ".numbers")), "vault write must not contaminate six-plane root"
         empty_index = send(p, request("m0-index", "tools/call", {"name": "memory_index", "arguments": {"root": empty_root}}))
         assert empty_index["result"]["isError"] is False, empty_index

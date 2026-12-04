@@ -150,6 +150,8 @@ jobs:
         run: python3 tests/mcp_stdio.py target/release/abook
       - name: 六平面句云与原文回读
         run: python3 tests/theme_cli_roundtrip.py target/release/abook
+      - name: 七平面面板检索与分页
+        run: python3 tests/panel_search_cli.py target/release/abook
       - name: selftest 输出管道一致性回归
         run: python3 tests/selftest_output.py target/release/abook
       - name: 事务回滚原子性回归

@@ -121,6 +121,10 @@ pub fn decrypt_text(text: &str) -> R<String> {
 /// 校验通过的，和压根没有校验码的旧条目。旧的实现只有一个字符串返回值，
 /// 于是这两件事在调用方看来一模一样，`verify` 只能一律报 PASS。
 pub fn decrypt_checked(text: &str) -> R<(String, bool)> {
+    decrypt_checked_part(text, false)
+}
+
+fn decrypt_checked_part(text: &str, header_only: bool) -> R<(String, bool)> {
     let mut lines = text.lines();
     let r = match lines.next() {
         Some(s) => s.trim().to_string(),
@@ -133,12 +137,8 @@ pub fn decrypt_checked(text: &str) -> R<(String, bool)> {
 
     // 先把所有 token 摊平，因为 MAC 行可能出现在任意位置（当前实现写在末尾，
     // 但解析不该依赖这一点）。
-    let mut toks: Vec<&str> = Vec::new();
-    for line in lines {
-        for t in line.split_whitespace() {
-            toks.push(t);
-        }
-    }
+    // 校验覆盖全部密文；只查元数据时仍校验，但在第一行结束处停止解密。
+    let toks: Vec<&str> = lines.flat_map(str::split_whitespace).collect();
     let mut expected: Option<String> = None;
     let mut body: Vec<&str> = Vec::with_capacity(toks.len());
     let mut i = 0;
@@ -160,7 +160,9 @@ pub fn decrypt_checked(text: &str) -> R<(String, bool)> {
             Err(_) => continue,
         };
         let k = keystream(&mut s, m, a) as u16;
-        out.push(((byte + 256 - k) % 256) as u8);
+        let plain = ((byte + 256 - k) % 256) as u8;
+        if header_only && plain == b'\n' { break; }
+        out.push(plain);
     }
 
     // 有校验码就必须对得上。对不上说明文件已经不是当初写下的那一份——
@@ -309,13 +311,9 @@ pub fn read_entry(root: &Path, ident: &str) -> R<Entry> {
 
 /// 全部条目（只解出标识与用途，正文不解密）。
 ///
-/// **注意这个函数的语义**：它只返回"读得出"的条目。读不出的（种子坏了、
-/// 校验码对不上、文件名不合规）会被跳过——这是列表该有的行为，但绝不能
-/// 拿它当自检的依据。`verify` 若遍历这个列表来自检，就会出现"坏文件不在
-/// 列表里，于是一个也查不出，最后报 PASS"这种自证清白。自检要用
-/// [`scan_vault`]，它把坏文件和好文件一起交出来。
+/// 列表语义与历史行为保持一致；凭据专项搜索使用 `scan_vault_search`。
 pub fn list_entries(root: &Path) -> Vec<Entry> {
-    scan_vault(root).0
+    scan_vault_entries(root, true, false).unwrap_or_default().0
 }
 
 /// 扫一遍保险箱，把**读得出的**和**读不出的**一起交出来。
@@ -323,19 +321,32 @@ pub fn list_entries(root: &Path) -> Vec<Entry> {
 /// 第二个返回值是 `(文件名, 原因)`。有了它，`verify` 才能如实报告
 /// "磁盘上有 4 个文件，其中 1 个解不开"，而不是只报它自己解析成功的那 3 个。
 pub fn scan_vault(root: &Path) -> (Vec<Entry>, Vec<(String, String)>) {
+    scan_vault_entries(root, false, false).unwrap_or_default()
+}
+
+/// 普通七平面查询只解标识与用途，不解密凭据正文。
+pub fn scan_vault_headers(root: &Path) -> R<(Vec<Entry>, Vec<(String, String)>)> {
+    scan_vault_entries(root, true, false)
+}
+
+/// 专项查询在内存中解密正文，供匹配使用。
+pub fn scan_vault_search(root: &Path) -> R<(Vec<Entry>, Vec<(String, String)>)> {
+    scan_vault_entries(root, false, true)
+}
+
+fn scan_vault_entries(root: &Path, header_only: bool, include_body: bool) -> R<(Vec<Entry>, Vec<(String, String)>)> {
     let dir = vault_dir(root);
     let mut good = Vec::new();
     let mut bad = Vec::new();
     let rd = match std::fs::read_dir(&dir) {
         Ok(r) => r,
-        // 目录不存在或读不到，是"一个条目都没有"还是"保险箱坏了"？
-        // 调用方需要区分，所以这里不返回空列表了事——由 verify 那边
-        // 单独判断目录是否存在。
-        Err(_) => return (good, bad),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((good, bad)),
+        Err(e) => return Err(e.into()),
     };
-    for e in rd.flatten() {
+    for entry in rd {
+        let e = entry?;
         let p = e.path();
-        if !p.is_file() {
+        if !e.file_type()?.is_file() {
             continue;
         }
         let name = p
@@ -352,7 +363,7 @@ pub fn scan_vault(root: &Path) -> (Vec<Entry>, Vec<(String, String)>) {
                 continue;
             }
         };
-        match decrypt_checked(&raw) {
+        match decrypt_checked_part(&raw, header_only) {
             Ok((txt, verified)) => {
                 let head = txt.lines().next().unwrap_or("").to_string();
                 let (id, purpose) = match head.split_once('|') {
@@ -366,7 +377,8 @@ pub fn scan_vault(root: &Path) -> (Vec<Entry>, Vec<(String, String)>) {
                 good.push(Entry {
                     ident: id,
                     purpose,
-                    body: String::new(),
+                    // Listing and ordinary panel search never receive credential values.
+                    body: if include_body { txt.split_once('\n').map(|(_, value)| value.trim_end_matches('\n').to_string()).unwrap_or_default() } else { String::new() },
                     path: p,
                     verified,
                 });
@@ -377,7 +389,7 @@ pub fn scan_vault(root: &Path) -> (Vec<Entry>, Vec<(String, String)>) {
     }
     good.sort_by(|a, b| a.ident.cmp(&b.ident));
     bad.sort_by(|a, b| a.0.cmp(&b.0));
-    (good, bad)
+    Ok((good, bad))
 }
 
 /// Write one entry; verifies by decrypting back and comparing.

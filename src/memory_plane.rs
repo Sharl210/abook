@@ -540,6 +540,93 @@ pub fn search(root: &str, query: &str, plane: Option<&str>, limit: usize) -> R<V
     search_filtered(root, query, plane, limit, SearchFields::All, false, false)
 }
 
+/// 面板主动搜索：凭据只匹配保险箱元数据；普通索引和 AI 召回不走此入口。
+pub fn panel_search(root: &str, query: &str, limit: usize, offset: usize) -> R<Value> {
+    let query = panel_text(query);
+    if query.is_empty() { return Err(EE::Usage("panel-search 需要非空 query".into())); }
+    let terms = panel_terms(&query);
+    let rank = |fields: &[&str]| panel_relevance(&query, &terms, fields);
+
+    let root = root_path(root)?;
+    let mut hits = Vec::new();
+    // 只解保险箱头部；全库搜索绝不扫描凭据正文。
+    let (entries, vault_skipped, vault_available) = match crate::vault::scan_vault_headers(&root) {
+        Ok((entries, unreadable)) => (entries, unreadable.len(), true),
+        Err(_) => (Vec::new(), 0, false),
+    };
+    for entry in entries {
+        if entry.ident == crate::vault::LEDGER_ID { continue; }
+        if let Some(relevance) = rank(&[&entry.ident, &entry.purpose]) {
+            hits.push((0, relevance, entry.ident.clone(), object(vec![
+                ("kind", Value::s("vault")), ("plane", Value::s("credentials")),
+                ("id", Value::s(entry.ident.clone())), ("title", Value::s(entry.ident)),
+                ("preview", Value::s(entry.purpose)),
+            ])));
+        }
+    }
+    for item in records(&root, None)? {
+        let get = |key| text(&item, key).unwrap_or_default();
+        let title = get("title");
+        let content = get("content");
+        let preview: String = content.replace('\n', " ").chars().take(120).collect();
+        if let Some(relevance) = rank(&[&title, &content, &get("read_when")]) {
+            let plane = get("plane");
+            let tier = if RESIDENT_PLANES.contains(&plane.as_str()) { 1 } else { 2 };
+            let id = get("id");
+            hits.push((tier, relevance, id.clone(), object(vec![
+                ("kind", Value::s("memory")), ("plane", Value::s(plane)),
+                ("id", Value::s(id)), ("title", Value::s(title)), ("preview", Value::s(preview)),
+            ])));
+        }
+    }
+    hits.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+    let total = hits.len();
+    let offset = offset.min(total);
+    let limit = limit.clamp(1, 500);
+    Ok(object(vec![
+        ("format", Value::s("abook.memory.panel-search.v1")),
+        ("items", Value::arr(hits.into_iter().skip(offset).take(limit).map(|(_, _, _, hit)| hit).collect())),
+        ("total", Value::n(total.to_string())), ("limit", Value::n(limit.to_string())),
+        ("offset", Value::n(offset.to_string())), ("vault_available", Value::b(vault_available)),
+        ("vault_skipped", Value::n(vault_skipped.to_string())),
+    ]))
+}
+
+pub(crate) fn panel_text(query: &str) -> String {
+    query.trim().chars().flat_map(|c| {
+        let ascii = match c {
+            'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '０'..='９' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        };
+        ascii.to_lowercase()
+    }).collect()
+}
+
+pub(crate) fn panel_relevance(query: &str, terms: &[String], fields: &[&str]) -> Option<u8> {
+    let fields: Vec<String> = fields.iter().map(|s| panel_text(s)).collect();
+    if fields.iter().any(|field| field.contains(query)) { return Some(0); }
+    if terms.len() > 1 && terms.iter().all(|term| fields.iter().any(|field| field.contains(term))) { return Some(1); }
+    None
+}
+
+pub(crate) fn panel_terms(query: &str) -> Vec<String> {
+    fn han(c: char) -> bool {
+        matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{323AF}')
+    }
+    fn latin(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}') && c.is_alphabetic()
+    }
+    let mut split = String::new();
+    let mut prior = None;
+    for c in query.chars() {
+        if prior.is_some_and(|p| (han(p) && latin(c)) || (latin(p) && han(c))) { split.push(' '); }
+        split.push(c);
+        prior = Some(c);
+    }
+    split.split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
+        .filter(|term| !term.is_empty()).map(str::to_string).collect()
+}
+
 /// 列表过滤条件。
 ///
 /// `status` 缺省只看 active——这是原先的行为，但那时无法反过来查看软删记录，
@@ -736,6 +823,45 @@ mod legacy_migration_tests {
     fn temp_root() -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("abook-memory-legacy-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn panel_search_matches_seven_planes_before_paging_without_exposing_secrets() {
+        let root = temp_root();
+        let path = root.to_str().unwrap();
+        initialize_layout(path).unwrap();
+        for (plane, title, when, body) in [
+            ("rules", "定位 APK 规则", "later", "text"),
+            ("long_term", "Note", "later", "定位 APK 正文"),
+            ("episodic", "History", "定位 APK 时", "text"),
+            ("soul", "定位 APK 原则", "later", "text"),
+            ("profile", "Profile", "later", "定位 APK 正文"),
+            ("explicit", "Reminder", "定位 APK 时", "text"),
+        ] {
+            write(path, plane, title, when, body).unwrap();
+        }
+        let deleted = write(path, "explicit", "定位 APK deleted", "later", "text").unwrap();
+        delete(path, &text(&deleted, "id").unwrap(), "1").unwrap();
+        crate::vault::write_entry(&root, "fixture-APK", "定位设备时", "unique-secret-marker").unwrap();
+        let first = panel_search(path, "定位ａｐｋ", 4, 0).unwrap();
+        let second = panel_search(path, "定位apk", 4, 4).unwrap();
+        assert_eq!(first.get("total"), Some(&Value::n("7")));
+        assert_eq!(second.get("total"), first.get("total"));
+        let planes = |page: &Value| match page.get("items").unwrap() {
+            Value::Array(items) => items.iter().map(|item| text(item, "plane").unwrap()).collect::<BTreeSet<_>>(),
+            _ => panic!("expected result array"),
+        };
+        assert_eq!(planes(&first), ["credentials", "soul", "profile", "explicit"].map(String::from).into());
+        assert_eq!(planes(&second), ["rules", "long_term", "episodic"].map(String::from).into());
+        if let Some(Value::Array(items)) = first.get("items") {
+            assert_eq!(text(&items[0], "kind").as_deref(), Some("vault"));
+            assert_eq!(text(&items[0], "id").as_deref(), Some("fixture-APK"));
+        }
+        assert!(!mcp_json::stringify(&first).contains("unique-secret-marker"));
+        let secret_only = panel_search(path, "unique-secret-marker", 20, 0).unwrap();
+        assert_eq!(secret_only.get("total"), Some(&Value::n("0")));
+        assert_eq!(search(path, "定位 APK", None, 20).unwrap().get("total"), Some(&Value::n("6")));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

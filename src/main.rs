@@ -129,7 +129,7 @@ fn help_text() -> String {
   staging resolve <名> --decision 结论 [--ref 记录ID]
                             结清一件：原文保留，结论追加，移入 staging/closed/
   review [关键词]           晋升记录；--show <名> 看全文
-  memory <子命令>           显式六平面库：init/index/outline/context/paths/export/write/read/list/search/update/delete/restore；index 全量读常驻层正文，outline 只列按需层标题；格式标记根的常用旧入口也自动路由到六平面，旧根行为保留
+  memory <子命令>           显式六平面库：init/index/outline/context/paths/export/write/read/list/search/panel-search/update/delete/restore；panel-search 按凭据→常驻→按需顺序分页，不改变普通召回
       --plane soul|rules|profile|explicit|long_term|episodic
       --root PATH --id ID --title T --content TEXT --read-when W --query Q
       memory themes --algorithm aplus|aplusplus --input title|full --json
@@ -187,6 +187,8 @@ fn help_text() -> String {
 
 ═══ 保险箱 ═══
   vault ls                  列条目（标识 + 用途）
+  vault search --query Q    查标识、用途与正文，返回命中凭据；--stdin 可从标准输入读查询词
+      --metadata-only       搜索正文但只返回标识和用途；--limit N --offset N 分页
   vault get <标识>          取明文；--purpose-only 只给用途
   vault put <标识> --purpose P (--body B | --body-file F | --stdin)
   vault rm <标识>           删除条目
@@ -944,7 +946,8 @@ fn main() {
     }};
 
     let code = match parsed {
-        Ok(ref a) if a.has("json") && needs_capture(&spec::canonical(&a.cmd)) => {
+        Ok(ref a) if a.has("json") && needs_capture(&spec::canonical(&a.cmd))
+            && !(a.cmd == "vault" && a.pos.first().is_some_and(|s| s == "search")) => {
             crate::util::begin_capture();
             captured = true;
             match dispatch(a) {

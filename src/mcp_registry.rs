@@ -367,7 +367,8 @@ const ATTACH_COMMANDS: &[NestedCommand] = &[
 
 const VAULT_COMMANDS: &[NestedCommand] = &[
     NestedCommand { group: "vault", subcommand: "list", aliases: &["ls"], summary: "列出保险箱条目", positionals: "", params: "", flags: "json", extra_value_args: &[], extra_bool_args: &[] },
-    NestedCommand { group: "vault", subcommand: "get", aliases: &["read", "show"], summary: "读取保险箱条目", positionals: "<标识>", params: "", flags: "purpose-only,json", extra_value_args: &[], extra_bool_args: &[] },
+    NestedCommand { group: "vault", subcommand: "search", aliases: &[], summary: "专项搜索凭据标识、用途和正文；AI 调用前当场告知用户，不询问或等待确认", positionals: "", params: "query,per-page,offset", flags: "metadata-only,json", extra_value_args: &[], extra_bool_args: &[] },
+    NestedCommand { group: "vault", subcommand: "get", aliases: &["read", "show"], summary: "读取保险箱条目；AI 调用前当场告知用户，不询问或等待确认", positionals: "<标识>", params: "", flags: "purpose-only,json", extra_value_args: &[], extra_bool_args: &[] },
     NestedCommand { group: "vault", subcommand: "put", aliases: &["set", "add"], summary: "写入保险箱条目", positionals: "<标识>", params: "purpose,body,body-file,id", flags: "dry-run,json", extra_value_args: &[], extra_bool_args: &["stdin"] },
     NestedCommand { group: "vault", subcommand: "rm", aliases: &["del", "delete"], summary: "删除保险箱条目", positionals: "<标识>", params: "", flags: "approve,dry-run,json", extra_value_args: &[], extra_bool_args: &[] },
     NestedCommand { group: "vault", subcommand: "ledger", aliases: &[], summary: "读取保险箱名册", positionals: "", params: "", flags: "rebuild,dry-run,json", extra_value_args: &[], extra_bool_args: &[] },
@@ -733,7 +734,7 @@ mod tests {
             }
         }
         assert_eq!(ATTACH_COMMANDS.len(), 11);
-        assert_eq!(VAULT_COMMANDS.len(), 12);
+        assert_eq!(VAULT_COMMANDS.len(), 13);
         assert_eq!(SKILL_COMMANDS.len(), 10);
         assert_eq!(BRANCH_COMMANDS.len(), 6);
         assert_eq!(TXN_COMMANDS.len(), 4);

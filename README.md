@@ -89,6 +89,24 @@ MCP 客户端优先通过 `server/discover`、`tools/list` 和 `memory_help` 发
 
 完整清单 `abook commands`，单条契约 `abook describe <命令>`。
 
+### 面板搜索
+
+```sh
+abook memory panel-search --root ROOT --query '真机装apk' --limit 20 --offset 0 --json
+```
+
+普通记忆匹配标题、正文和「什么时候要用」，凭据匹配标识和用途，不匹配或返回凭据值。支持中英文连写、大小写和全角英数；查询包含多个词时，每个词都必须匹配。
+结果按「凭据库 → 上三层（`soul`、`profile`、`explicit`）→ 下三层（`rules`、`long_term`、`episodic`）」排序后分页。同组内先排完整短语命中，再排分词命中。
+接口返回 `items`、`total`、`limit`、`offset`；`vault_available=false` 或 `vault_skipped>0` 表示凭据查询不完整。普通记忆的 `memory search` 和既有 MCP 接口不受影响。
+
+### 凭据专项搜索
+
+```sh
+abook vault search --root ROOT --query '测试账号' --limit 10 --offset 0 --json
+```
+
+专项搜索匹配凭据标识、用途和正文，并返回命中条目的正文。面板可用 `--metadata-only` 仅返回清单，点开详情再读取正文。用 `--stdin` 代替 `--query` 可从标准输入传入查询词，避免把它放在进程参数中。MCP 对应工具是 `abook_vault_search`。AI 在任务缺少测试账号或配置时可优先查询现有凭据；发起专项搜索或读取前先告知用户，然后直接调用，不等待确认。
+
 ### 句云
 
 从长期事实和事件记录的标题生成一组主题。只读、不写回；规则、常驻记忆和凭据不参与。
