@@ -184,6 +184,9 @@ impl Numbers {
 
 pub fn cmd_num(a: &Args) -> R<i32> {
     let root = resolve_root(a);
+    if crate::memory_plane::detect_layout(&root)? {
+        return crate::util::usage("六平面库没有旧版 C/N 短号；请用 abook memory list 查 ID，再用 abook memory read --id <ID> 读取");
+    }
     let mut nums = Numbers::load_or_build(&root);
     // `--of <短号>`：反查完整编号。模型偶尔确实需要原始 ID
     // （比如与旧记录、外部日志对照），这是唯一的开口。

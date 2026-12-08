@@ -438,6 +438,13 @@ impl Args {
     /// text as if it were JSON and got nothing. The table is the single source
     /// of truth, so the help screen, `describe` and this check cannot disagree.
     pub fn validate_for(&self, cmd: &str) -> R<()> {
+        if cmd == "memory" {
+            if let Some(sub) = self.pos.first() {
+                if let Some(options) = crate::spec::memory_edit_options(sub) {
+                    return self.validate_options(sub, &options.split(',').map(str::to_owned).collect::<Vec<_>>());
+                }
+            }
+        }
         if self.kv.contains_key("body") {
             let subcommand = self.pos.first().map(|s| s.as_str());
             let body_allowed = match cmd {
@@ -455,8 +462,11 @@ impl Args {
             // rejected: `vault` delegates to subcommands with their own names.
             None => return Ok(()),
         };
+        self.validate_options(cmd, &allowed)
+    }
+
+    pub(crate) fn validate_options(&self, cmd: &str, allowed: &[String]) -> R<()> {
         for k in self.kv.keys() {
-            // Paging and root are universal, and `--root` must work even for
             // commands the table has not enumerated.
             if k == "root" || allowed.iter().any(|a| a == k) {
                 continue;
@@ -1301,6 +1311,10 @@ fn next_tmp_seq() -> u64 {
 }
 
 pub fn write_atomic(p: &Path, data: &str) -> R<()> {
+    write_atomic_inner(p, data, None)
+}
+
+fn write_atomic_inner(p: &Path, data: &str, expected: Option<&str>) -> R<()> {
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -1331,6 +1345,9 @@ pub fn write_atomic(p: &Path, data: &str) -> R<()> {
     // closes the crash window where rename reaches the directory but receipt
     // contents are still only in the page cache.
     fs::File::open(&tmp)?.sync_all()?;
+    if let Some(expected) = expected {
+        require_unchanged(p, expected)?;
+    }
     match fs::rename(&tmp, p) {
         // 成功：临时文件已经变成目标，别让 guard 去删它。
         Ok(_) => {
@@ -1474,27 +1491,19 @@ impl Conflict {
 /// So the rename is made conditional on the bytes being what we read. The check
 /// happens immediately before the rename, which shrinks the window to the few
 /// instructions in between rather than the whole command.
-pub fn write_atomic_cas(p: &Path, data: &str, expected: &str) -> R<()> {
+pub(crate) fn require_unchanged(p: &Path, expected: &str) -> R<()> {
     match fs::read(p) {
-        Ok(cur) => {
-            let cur = String::from_utf8_lossy(&cur).to_string();
-            if cur != expected {
-                return Err(EE::Integrity(format!(
-                    "文件在读取之后被改过，拒绝覆盖: {}",
-                    p.display()
-                )));
-            }
-        }
-        // Vanished: treat as a conflict too. Recreating a file another process just
-        // deleted is the same lost-update in the other direction.
-        Err(_) => {
-            return Err(EE::Integrity(format!(
-                "文件在读取之后被删除，拒绝重建: {}",
-                p.display()
-            )));
-        }
+        Ok(cur) if cur == expected.as_bytes() => Ok(()),
+        Ok(_) => Err(EE::Integrity(format!("文件在读取之后被改过，拒绝覆盖: {}", p.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(EE::Integrity(format!(
+            "文件在读取之后被删除，拒绝重建: {}", p.display()
+        ))),
+        Err(e) => Err(e.into()),
     }
-    write_atomic(p, data)
+}
+
+pub fn write_atomic_cas(p: &Path, data: &str, expected: &str) -> R<()> {
+    write_atomic_inner(p, data, Some(expected))
 }
 
 /// Write only when the bytes would actually change. Derived views (atlas,

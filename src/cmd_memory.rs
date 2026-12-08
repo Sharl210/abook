@@ -266,6 +266,7 @@ pub fn cmd_memory(a: &Args) -> R<i32> {
             a.get("separator").as_deref(),
             a.get("to-plane").or_else(|| a.get("plane")).as_deref(),
         )?),
+        "set" | "append" | "patch" => edit_record(a, &root, &sub),
         "update" | "edit" => {
             let content = if a.get("body-file").is_some() || a.has("stdin") {
                 Some(body(a)?)
@@ -279,6 +280,83 @@ pub fn cmd_memory(a: &Args) -> R<i32> {
         "move-plane" | "move" => emit(memory_plane::move_plane(&root, required(a, "id")?, required(a, "to-plane")?, required(a, "expect-revision")?)?),
         _ => usage(format!("未知 memory 子命令 `{sub}`；可用 init/index/outline/context/paths/export/write/read/list/search/grep/trash/history/merge/update/delete/restore/move-plane")),
     }
+}
+
+fn edit_record(a: &Args, root: &str, sub: &str) -> R<i32> {
+    use mcp_json::Value;
+    fn edit_field(field: &str) -> R<String> {
+        let key = field.trim().to_ascii_lowercase().replace('-', "_");
+        let key = match key.as_str() { "body" | "memory_body" => "content".into(), _ => key };
+        if key.is_empty() || matches!(key.as_str(), "id" | "revision" | "plane" | "status" | "format"
+            | "created_at" | "updated_at" | "memory_revision" | "legacy_ids" | "immutable"
+            | "merged_from" | "merged_into" | "relations" | "tags" | "entities") {
+            return usage(format!("字段 {field} 不用于文本编辑"));
+        }
+        Ok(key)
+    }
+    let id = a.need_pos(1, "记录 ID")?;
+    let expected = required(a, "expect-revision")?;
+    let max = if sub == "set" { 4 } else { 2 };
+    if a.pos.len() > max { return usage(format!("{sub} 收到多余位置参数")); }
+    let key = match sub {
+        "set" => edit_field(a.need_pos(2, "字段名")?)?,
+        "patch" => match a.get("in") {
+            Some("body") => "content".into(),
+            Some("field") => edit_field(required(a, "field")?)?,
+            Some(_) => return usage("--in 只接受 body 或 field"),
+            None => a.get("field").map(edit_field).transpose()?.unwrap_or_else(|| "content".into()),
+        },
+        _ => "content".into(),
+    };
+    let payload = if sub == "append" {
+        let payload = crate::cmd_edit::read_payload(a)?;
+        if payload.trim().is_empty() { return usage("没有要追加的内容"); }
+        payload
+    } else { String::new() };
+    let value = memory_plane::edit_record(root, id, expected, |record| {
+        let (old, legacy) = (record.get(&key), record.get("legacy_fields"));
+        let old = match old {
+            Some(Value::String(value)) => value.as_str(),
+            Some(Value::Null) | None => {
+                // Migrated Markdown can store its custom headers in legacy_fields.
+                match legacy {
+                    Some(Value::Array(fields)) => fields.iter().find_map(|field| match (field.get("key"), field.get("value")) {
+                        (Some(Value::String(name)), Some(Value::String(v))) if name.eq_ignore_ascii_case(&key) => Some(v.as_str()),
+                        _ => None,
+                    }).unwrap_or(""),
+                    _ => "",
+                }
+            }
+            _ => return usage("只能编辑文本字段"),
+        };
+        let value = match sub {
+            "set" => {
+                if a.pos.get(3).is_some() && a.get("value").is_some() { return usage("值只能用位置参数或 --value 指定一次"); }
+                a.pos.get(3).map(String::as_str).or_else(|| a.get("value"))
+                    .ok_or_else(|| EE::Usage("缺少字段值；清空请显式传入空字符串".into()))?.to_owned()
+            }
+            "append" => {
+                let newline = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+                format!("{old}{newline}{}", payload.trim_end())
+            }
+            "patch" => {
+                let needle = required(a, "old")?;
+                if needle.is_empty() { return usage("--old 不能为空"); }
+                let hits = old.matches(needle).count();
+                if hits == 0 { return notfound(format!("字段 {key} 中未找到要替换的文本")); }
+                if hits > 1 && !a.has("all") { return usage(format!("命中 {hits} 处，确认全部替换请加 --all")); }
+                old.replace(needle, a.get("new").unwrap_or(""))
+            }
+            _ => unreachable!(),
+        };
+        Ok(match key.as_str() {
+            "title" => (Some(value), None, None, Vec::new()),
+            "read_when" => (None, Some(value), None, Vec::new()),
+            "content" => (None, None, Some(value), Vec::new()),
+            _ => (None, None, None, vec![(key, value)]),
+        })
+    })?;
+    emit(value)
 }
 
 /// 解析 `--field KEY=VALUE`，可重复。

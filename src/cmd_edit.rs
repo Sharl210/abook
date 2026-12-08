@@ -295,7 +295,7 @@ pub fn cmd_unset(a: &Args) -> R<i32> {
     Ok(0)
 }
 
-fn read_payload(a: &Args) -> R<String> {
+pub(crate) fn read_payload(a: &Args) -> R<String> {
     if let Some(f) = a.get("file") {
         if f == "-" {
             return read_stdin_all();

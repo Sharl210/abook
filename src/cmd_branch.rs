@@ -558,13 +558,22 @@ pub fn cmd_recount(a: &Args) -> R<i32> {
 /// how a caller ends up passing a flag the parser accepts and ignores.
 pub fn cmd_describe(a: &Args) -> R<i32> {
     if let Some(one) = a.pos.first() {
-        let (cmd, params, summary) = match crate::command_spec(one) {
+        let structured = if let Some(options) = crate::spec::memory_edit_options(one) {
+            crate::memory_plane::detect_layout(&resolve_root(a))?.then_some(options)
+        } else { None };
+        let (cmd, params, summary) = match structured {
+            Some(options) => {
+                let (_, _, summary) = crate::command_spec(one).expect("registered edit command");
+                (one.clone(), format!("--{}", options.replace(',', " --")), format!("六平面：{summary}（须带 --expect-revision）"))
+            }
+            None => match crate::command_spec(one) {
             Some(x) => x,
             None => {
                 return usage(&format!(
                     "没有命令 {one}；运行 `abook commands` 看全部命令名"
                 ))
             }
+            },
         };
         if a.has("json") {
             crate::say_line!(
@@ -573,7 +582,7 @@ pub fn cmd_describe(a: &Args) -> R<i32> {
                 jstr(&summary),
                 jstr(&crate::spec::positionals(&cmd)),
                 jstr(&params),
-                crate::spec::takes_flag(&cmd, "page") || crate::spec::takes_flag(&cmd, "per-page"),
+                structured.is_none() && (crate::spec::takes_flag(&cmd, "page") || crate::spec::takes_flag(&cmd, "per-page")),
                 crate::command_takes_json(&cmd)
             );
         } else {

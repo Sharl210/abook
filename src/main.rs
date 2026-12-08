@@ -985,14 +985,11 @@ fn main() {
             // Scan the raw argv instead: a caller that asked for JSON must get
             // JSON even when the request was malformed, otherwise the very
             // errors it most needs to handle arrive as prose.
-            let raw_json = std::env::args().any(|x| x == "--json");
+            let raw_json = argv.iter().take_while(|x| x.as_str() != "--").any(|x| x == "--json");
             if raw_json {
-                crate::out::report_error(
-                    &crate::util::Args::empty(),
-                    e.tag(),
-                    e.msg(),
-                    e.code(),
-                );
+                let mut output = Args::empty();
+                output.kv.insert("json".into(), vec!["true".into()]);
+                crate::out::report_error(&output, e.tag(), e.msg(), e.code());
             } else {
                 eprintln!("{}: {}", e.tag(), e.msg());
             }
@@ -1119,10 +1116,13 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 fn memory_route_args(a: &Args) -> R<Option<Args>> {
-    let supported = ["paths", "index", "list", "show", "get", "cat", "search", "recall", "export", "state", "stats", "write", "add", "update", "edit", "delete", "rm", "restore"];
+    let supported = ["paths", "index", "list", "show", "get", "cat", "search", "recall", "export", "state", "stats", "write", "add", "update", "edit", "delete", "rm", "restore", "set", "append", "patch"];
     if !supported.contains(&a.cmd.as_str()) { return Ok(None); }
     let root = crate::util::resolve_root(a);
     if !crate::memory_plane::detect_layout(&root)? { return Ok(None); }
+    if let Some(options) = spec::memory_edit_options(&a.cmd) {
+        a.validate_options(&a.cmd, &options.split(',').map(str::to_owned).collect::<Vec<_>>())?;
+    }
     if a.get("lib").is_some() || a.has("approve") { return usage("六平面布局不接受旧 candidate/canonical 的 --lib/--approve；请使用显式 memory 平面"); }
     let sub = match a.cmd.as_str() {
         "paths" => "paths",
@@ -1134,6 +1134,9 @@ fn memory_route_args(a: &Args) -> R<Option<Args>> {
         "state" | "stats" => "context",
         "write" | "add" => "write",
         "update" | "edit" => "update",
+        "set" => "set",
+        "append" => "append",
+        "patch" => "patch",
         "delete" | "rm" => "delete",
         "restore" => "restore",
         "export" => "export",
@@ -1151,6 +1154,8 @@ fn memory_route_args(a: &Args) -> R<Option<Args>> {
     let allowed_positional_count = match a.cmd.as_str() {
         "get" if a.get("id").is_none() => 2,
         "get" => 0,
+        "set" => 3,
+        "append" | "patch" => 1,
         "show" | "cat" | "update" | "edit" | "delete" | "rm" | "restore" if a.get("id").is_none() => 1,
         "show" | "cat" | "update" | "edit" | "delete" | "rm" | "restore" => 0,
         "search" | "recall" if a.get("query").is_none() => usize::MAX,
@@ -1158,6 +1163,10 @@ fn memory_route_args(a: &Args) -> R<Option<Args>> {
     };
     if a.pos.len() > allowed_positional_count { return usage(format!("marker 根 `{}` 收到多余位置参数；请按 `abook describe {}` 查看格式", a.cmd, a.cmd)); }
     let mut routed = Args { cmd: "memory".to_string(), pos: vec![sub.to_string()], kv: a.kv.clone() };
+    if matches!(sub, "set" | "append" | "patch") {
+        routed.pos.extend(a.pos.iter().cloned());
+        return Ok(Some(routed));
+    }
     if matches!(sub, "read" | "update" | "delete" | "restore") && routed.get("id").is_none() {
         if let Some(id) = a.pos.first() { routed.kv.insert("id".into(), vec![id.clone()]); }
     }

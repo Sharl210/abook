@@ -181,7 +181,7 @@ fn legacy_value(path: &Path, plane: &str, raw: &str) -> R<Value> {
     ]))
 }
 fn legacy_update(located: &LocatedRecord, expected: &Value, title: Option<&str>, read_when: Option<&str>, content: Option<&str>, status: Option<&str>, fields: &[(String, String)]) -> R<Value> {
-    let raw = located.legacy_raw.as_ref().ok_or_else(|| err("不是旧迁移记录"))?;
+    let raw = &located.raw;
     let mut record = crate::rec::Record::parse_str(raw, &located.path, crate::rec::Lib::Canonical)?;
     let revision = version_of(expected).parse::<u64>().unwrap_or(1).saturating_add(1);
     record.set("MEMORY_REVISION", &revision.to_string());
@@ -445,7 +445,12 @@ pub fn write(root: &str, plane: &str, title: &str, read_when: &str, content: &st
     Ok(value)
 }
 
-struct LocatedRecord { plane: String, path: PathBuf, value: Value, legacy_raw: Option<String> }
+struct LocatedRecord { plane: String, path: PathBuf, value: Value, raw: String, legacy: bool }
+
+// 用实际读到的原始字节比对；JSON 序列化只用于生成新的写入内容。
+fn write_record_cas(located: &LocatedRecord, value: &Value) -> R<()> {
+    crate::util::write_atomic_cas(&located.path, &mcp_json::stringify(value), &located.raw)
+}
 
 fn locate_record(root: &Path, id: &str) -> R<Option<LocatedRecord>> {
     let mut found = Vec::new();
@@ -467,7 +472,7 @@ fn locate_record(root: &Path, id: &str) -> R<Option<LocatedRecord>> {
                 Some("md") => legacy_value(&path, plane, &raw)?,
                 _ => continue,
             };
-            if text(&value, "id").as_deref() == Some(id) { found.push(LocatedRecord { plane: plane.to_string(), path, value, legacy_raw: if entry.path().extension().and_then(|s| s.to_str()) == Some("md") { Some(raw) } else { None } }); }
+            if text(&value, "id").as_deref() == Some(id) { found.push(LocatedRecord { plane: plane.to_string(), legacy: path.extension().and_then(|s| s.to_str()) == Some("md"), path, value, raw }); }
         }
     }
     match found.len() { 0 => Ok(None), 1 => Ok(found.pop()), _ => Err(err(format!("记忆 ID 跨平面歧义: {id}"))) }
@@ -981,14 +986,27 @@ mod legacy_migration_tests {
 fn version_of(value: &Value) -> String { text(value, "revision").unwrap_or_else(|| "1".to_string()) }
 
 pub fn update(root: &str, id: &str, expected_revision: &str, title: Option<&str>, read_when: Option<&str>, content: Option<&str>, fields: &[(String, String)]) -> R<Value> {
+    edit_record(root, id, expected_revision, |_| Ok((
+        title.map(str::to_owned), read_when.map(str::to_owned), content.map(str::to_owned), fields.to_vec(),
+    )))
+}
+
+pub(crate) type RecordEdit = (Option<String>, Option<String>, Option<String>, Vec<(String, String)>);
+
+pub(crate) fn edit_record(root: &str, id: &str, expected_revision: &str, edit: impl FnOnce(&Value) -> R<RecordEdit>) -> R<Value> {
+    if !valid_id(id) { return crate::util::usage("非法 memory record id"); }
     let root = resolve_memory_path(root)?;
     let _lock = LibLock::acquire(&root, 30)?;
     verify_layout(&root)?;
-    let located = locate_record(&root, id)?.ok_or_else(|| err(format!("没有找到记忆记录: {id}")))?;
-    let current = located.value.clone();
-    if version_of(&current) != expected_revision { return Err(err(format!("记忆 revision 冲突: expected={expected_revision} actual={}", version_of(&current)))); }
-    if located.legacy_raw.is_some() { return legacy_update(&located, &current, title, read_when, content, None, fields); }
-    let plane = text(&current, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
+    let Some(located) = locate_record(&root, id)? else {
+        return crate::util::notfound(format!("没有找到记忆记录: {id}"));
+    };
+    let current = &located.value;
+    if version_of(current) != expected_revision { return Err(err(format!("记忆 revision 冲突: expected={expected_revision} actual={}", version_of(current)))); }
+    let (title, read_when, content, fields) = edit(current)?;
+    let (title, read_when, content) = (title.as_deref(), read_when.as_deref(), content.as_deref());
+    let fields = fields.as_slice();
+    if located.legacy { return legacy_update(&located, current, title, read_when, content, None, fields); }
     let mut map = match current.clone() { Value::Object(m) => m, _ => return Err(err("记忆记录必须是对象")) };
     if let Some(v) = title { map.insert("title".into(), Value::s(v)); }
     if let Some(v) = read_when { map.insert("read_when".into(), Value::s(v)); }
@@ -1006,7 +1024,8 @@ pub fn update(root: &str, id: &str, expected_revision: &str, title: Option<&str>
     }
     let next = version_of(&current).parse::<u64>().unwrap_or(1).saturating_add(1);
     map.insert("revision".into(), Value::n(next.to_string())); map.insert("updated_at".into(), Value::n(now().to_string()));
-    let next = Value::Object(map); let path = record_path(&root, &plane, id)?; let serialized = mcp_json::stringify(&next); crate::util::write_atomic_cas(&path, &serialized, &mcp_json::stringify(&current))?;
+    let next = Value::Object(map);
+    write_record_cas(&located, &next)?;
     Ok(next)
 }
 
@@ -1022,7 +1041,7 @@ fn update_status(root: &str, id: &str, expected_revision: &str, status: &str) ->
     let root = resolve_memory_path(root)?; let _lock = LibLock::acquire(&root, 30)?; verify_layout(&root)?; let located = locate_record(&root, id)?.ok_or_else(|| err(format!("没有找到记忆记录: {id}")))?;
     let current = located.value.clone();
     if version_of(&current) != expected_revision { return Err(err("记忆 revision 冲突")); }
-    if located.legacy_raw.is_some() { return legacy_update(&located, &current, None, None, None, Some(status), &[]); }
+    if located.legacy { return legacy_update(&located, &current, None, None, None, Some(status), &[]); }
     let plane = text(&current, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
     let mut map = match current.clone() { Value::Object(m) => m, _ => return Err(err("记忆记录必须是对象")) };
     let next = version_of(&current).parse::<u64>().unwrap_or(1).saturating_add(1);
@@ -1054,7 +1073,7 @@ fn update_status(root: &str, id: &str, expected_revision: &str, status: &str) ->
         crate::util::write_atomic(&target_path, &mcp_json::stringify(&final_value))?;
         if source_path.exists() { fs::remove_file(&source_path)?; }
     } else {
-        crate::util::write_atomic_cas(&source_path, &mcp_json::stringify(&final_value), &mcp_json::stringify(&current))?;
+        write_record_cas(&located, &final_value)?;
     }
     // 默认只回身份与状态：整条记录可能带几十项 legacy_fields，单条 3KB，
     // 批量删 20 条就吃掉 70KB 上下文，而调用方真正需要知道的只是"改成了什么状态、
@@ -1168,7 +1187,7 @@ pub fn move_plane(root: &str, id: &str, to_plane: &str, expected_revision: &str)
     if from_plane == to_plane {
         return Err(err(format!("记录已在 {to_plane} 平面，无需移动")));
     }
-    if located.legacy_raw.is_some() {
+    if located.legacy {
         return Err(err(
             "旧迁移记录暂不支持直接跨平面移动：它的平面信息编码在文件路径上，直接搬会破坏 legacy_ids 映射",
         ));
@@ -1518,7 +1537,7 @@ pub fn merge(
     if version_of(&secondary.value) != expected_secondary {
         return Err(err(format!("记忆 revision 冲突: expected={expected_secondary} actual={}", version_of(&secondary.value))));
     }
-    if primary.legacy_raw.is_some() || secondary.legacy_raw.is_some() {
+    if primary.legacy || secondary.legacy {
         return Err(err("旧迁移记录暂不支持合并：它们的字段编码与平面映射需要单独处理，强行合并会丢 legacy_ids"));
     }
     let primary_plane = text(&primary.value, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
@@ -1584,36 +1603,42 @@ pub fn merge(
                         Value::String(s) | Value::Number(s) => s.clone(),
                         _ => continue,
                     };
-                    if seen_ids.insert(id.clone()) {
+                    if id != primary_id && seen_ids.insert(id.clone()) {
                         legacy_ids.push(Value::s(id));
                     }
                 }
             }
         }
         let own = text(source, "id").unwrap_or_default();
-        if seen_ids.insert(own.clone()) {
+        if !own.is_empty() && own != primary_id && seen_ids.insert(own.clone()) {
             legacy_ids.push(Value::s(own));
         }
     }
     map.insert("legacy_ids".into(), Value::Array(legacy_ids));
-    map.insert(
-        "merged_from".into(),
-        Value::arr(vec![Value::s(primary_id), Value::s(secondary_id)]),
-    );
+    // Keep earlier sources when merging again, but never point back to the survivor.
+    let mut merged_from = Vec::new();
+    let mut seen_sources = BTreeSet::new();
+    for source in [&primary.value, &secondary.value] {
+        if let Some(Value::Array(items)) = source.get("merged_from") {
+            for item in items {
+                if let Value::String(id) = item {
+                    if !id.is_empty() && id != primary_id && seen_sources.insert(id.clone()) {
+                        merged_from.push(Value::s(id));
+                    }
+                }
+            }
+        }
+    }
+    if seen_sources.insert(secondary_id.to_string()) {
+        merged_from.push(Value::s(secondary_id));
+    }
+    map.insert("merged_from".into(), Value::Array(merged_from));
 
     let next = version_of(&primary.value).parse::<u64>().unwrap_or(1).saturating_add(1);
     map.insert("revision".into(), Value::n(next.to_string()));
     map.insert("updated_at".into(), Value::n(now().to_string()));
     let merged = Value::Object(map);
-    let primary_path = record_path(&root_path_buf, &primary_plane, primary_id)?;
-    crate::util::write_atomic_cas(
-        &primary_path,
-        &mcp_json::stringify(&merged),
-        &mcp_json::stringify(&primary.value),
-    )?;
-
-    // 副记录软删，可恢复。
-    let secondary_plane = text(&secondary.value, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
+    // 两份新内容都准备好再写；来源记录保留为软删，仍可回溯。
     let secondary_next = version_of(&secondary.value).parse::<u64>().unwrap_or(1).saturating_add(1);
     let mut secondary_map = match secondary.value.clone() {
         Value::Object(m) => m,
@@ -1623,12 +1648,9 @@ pub fn merge(
     secondary_map.insert("revision".into(), Value::n(secondary_next.to_string()));
     secondary_map.insert("updated_at".into(), Value::n(now().to_string()));
     secondary_map.insert("merged_into".into(), Value::s(primary_id));
-    let secondary_path = record_path(&root_path_buf, &secondary_plane, secondary_id)?;
-    crate::util::write_atomic_cas(
-        &secondary_path,
-        &mcp_json::stringify(&Value::Object(secondary_map)),
-        &mcp_json::stringify(&secondary.value),
-    )?;
+    crate::util::require_unchanged(&secondary.path, &secondary.raw)?;
+    write_record_cas(&primary, &merged)?;
+    write_record_cas(&secondary, &Value::Object(secondary_map))?;
 
     Ok(object(vec![
         ("id", Value::s(primary_id)),
@@ -1756,7 +1778,7 @@ pub fn split(
     // 库锁是独占文件锁且不可重入：`write()` 内部会自己再加一次锁，若在这里
     // 一直持有再调 `write()`，同进程会等满 30 秒然后报超时——那不是并发，
     // 是自己把自己锁死。所以这里只取"要写什么"，落盘交给 `write()` 各自加锁。
-    let (source_plane, target_plane, base_title, read_when, parts, source_snapshot, source_version) = {
+    let (source_plane, source_path, target_plane, base_title, read_when, parts, source_snapshot, source_version) = {
         let _lock = LibLock::acquire(&root_path_buf, 30)?;
         verify_layout(&root_path_buf)?;
         let located = locate_record(&root_path_buf, id)?
@@ -1767,7 +1789,7 @@ pub fn split(
                 version_of(&located.value)
             )));
         }
-        if located.legacy_raw.is_some() {
+        if located.legacy {
             return Err(err("旧迁移记录暂不支持拆分：其字段编码与平面映射需单独处理"));
         }
         let source_plane = text(&located.value, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
@@ -1794,11 +1816,12 @@ pub fn split(
         let read_when = text(&located.value, "read_when").unwrap_or_default();
         (
             source_plane,
+            located.path,
             target_plane,
             base_title,
             read_when,
             parts,
-            mcp_json::stringify(&located.value),
+            located.raw,
             version_of(&located.value),
         )
     };
@@ -1842,7 +1865,6 @@ pub fn split(
             "split_into".into(),
             Value::Array(created.iter().filter_map(|v| text(v, "id")).map(Value::s).collect()),
         );
-        let source_path = record_path(&root_path_buf, &source_plane, id)?;
         crate::util::write_atomic_cas(&source_path, &mcp_json::stringify(&Value::Object(map)), &source_snapshot)?;
     }
 
@@ -1892,7 +1914,7 @@ pub fn plan_record_updates(
             .ok_or_else(|| err(format!("记录 {id} 缺少 expected_revision")))?;
         let located = locate_record(&root_path_buf, &id)?
             .ok_or_else(|| err(format!("没有找到记忆记录: {id}")))?;
-        if located.legacy_raw.is_some() {
+        if located.legacy {
             return Err(err(format!("记录 {id} 是旧迁移记录，暂不支持批量改动")));
         }
         let current = located.value.clone();
@@ -1953,4 +1975,35 @@ pub fn plan_record_updates(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    #[test]
+    fn edit_detects_external_write_even_without_revision_change() {
+        let root = std::env::temp_dir().join(format!("abook-edit-cas-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let Ok(()) = fs::create_dir(&root) else { panic!("cannot create isolated test root"); };
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let book = root.to_str().unwrap();
+        initialize_layout(book).unwrap();
+        let value = write(book, "explicit", "before", "", "old body").unwrap();
+        let id = text(&value, "id").unwrap();
+        let path = record_path(&root, "explicit", &id).unwrap();
+        let mut external = value;
+        let Value::Object(map) = &mut external else { panic!("record is not an object"); };
+        map.insert("content".into(), Value::s("external write"));
+        let bytes = mcp_json::stringify(&external);
+        let failure = edit_record(book, &id, "1", |_| {
+            write_atomic(&path, &bytes)?;
+            Ok((None, None, Some("must not land".into()), Vec::new()))
+        }).unwrap_err();
+        assert!(failure.msg().contains("文件在读取之后被改过"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    }
 }

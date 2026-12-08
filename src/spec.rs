@@ -106,6 +106,18 @@ pub const SPEC: &[(&str, &str, &str, &str, &str)] = &[
 
 ];
 
+/// The edit aliases in a structured library do not accept legacy approval or
+/// fingerprint flags. Keep describe and dispatch on the same option table.
+pub(crate) fn memory_edit_options(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "update" | "edit" => "id,expect-revision,title,read-when,field,content,body,body-file,stdin,json",
+        "set" => "expect-revision,value,json",
+        "append" => "expect-revision,text,file,body,stdin,json",
+        "patch" => "expect-revision,old,new,field,in,all,json",
+        _ => return None,
+    })
+}
+
 /// (command, positional form)
 ///
 /// The row above answers "which flags does this take". It does not answer
