@@ -2262,16 +2262,20 @@ if crate::util::Args::known("per-page") {
         const MIGRATED_BY_TOPIC: &[(&str, &[&str])] = &[
             ("skill", &[
                 "BUILTIN_SPEC_OVER_ENV_SKILL_GATE",
-            "SKILL_AUTHORING_NO_SCOPE_TALK",
-            "SKILL_CREATION_DELIVERY_GATE",
-            "SKILL_CREATION_TRIGGER_GATE",
-            "SKILL_ENTRY_BUDGET",
-            "SKILL_MUST_STAY_RESIDENCY_GATE",
-            "SKILL_NAV_IS_INDEX",
-            "SKILL_PROGRESSIVE_DISCLOSURE_GATE",
-            "SKILL_REUSE_DECISION_IS_NOT_REFUSAL",
-            "SKILL_REUSE_QUERY_NOT_BLOCK",
+                "SKILL_AUTHORING_NO_SCOPE_TALK",
+                "SKILL_CREATION_DELIVERY_GATE",
+                "SKILL_CREATION_TRIGGER_GATE",
+                "SKILL_ENTRY_BUDGET",
+                "SKILL_MUST_STAY_RESIDENCY_GATE",
+                "SKILL_NAV_IS_INDEX",
+                "SKILL_PROGRESSIVE_DISCLOSURE_GATE",
+                "SKILL_REUSE_DECISION_IS_NOT_REFUSAL",
+                "SKILL_REUSE_QUERY_NOT_BLOCK",
                 "SKILL_SPLIT_DEFAULT_LANDING",
+                "SKILL_EXTRACTION_IS_PURE_CAPTURE",
+                "SKILL_EXTRACTION_NO_SELF_REVIEW",
+                "SKILL_EXTRACTION_FIDELITY",
+                "SKILL_EXTRACTION_DELIVERY",
             ]),
             ("integrity", &[
                 "ANTI_CONTEXT_BLOWUP_DESIGN",
@@ -2299,7 +2303,10 @@ if crate::util::Args::known("per-page") {
                 checked += 1;
                 // 判据是"有定义"而非"出现过"：`NAME=` 才叫定义，正文里提到名字不算。
                 let needle = format!("`{}`=", g);
-                if !text.contains(&needle) {
+                let mut definitions = text.lines().filter_map(|line| line.strip_prefix(&needle));
+                if !definitions.next().is_some_and(|body| !body.trim().is_empty())
+                    || definitions.next().is_some()
+                {
                     missing.push(format!("{}@{}", g, topic));
                 }
             }

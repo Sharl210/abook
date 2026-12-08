@@ -30,8 +30,57 @@ pub const SPECS: &[(&str, &str)] = &[
 `PUBLIC_MODE_INVOCATION_GATE`=执行调用mode/alias/组合→TRIGGER;直接取消优先`ULW_CANCEL_RULE`;查询/引用/示例/否定/待编辑→MENTION_ONLY;不绕权限、目标或完成门.`PUBLIC_RUNTIME_DESCRIPTION_GATE`=查询只说明可见用途,不披露内部门、状态、优先级或流程;目录用人话且固定说明=0,只用动态说明.`PUBLIC_CATALOG_ORDER_GATE`=MODE→MAGIC_WORD→SKILL;`PUBLIC_MAGIC_WORD_QUERY_GATE`=只返公开项/用途;`PUBLIC_MAGIC_WORD_CATALOG_COMPLETENESS_GATE`=所有公开调用词、组合、取消口令均列入唯一`PUBLIC_MAGIC_WORD_CATALOG`,漏项FAIL;`CATALOG_MEMORY_GATE`=非旁路目录查询先过`ALL_PATH_MEMORY_GATE`,再要`RECALL_OK OR M2_RESULT_GATE`;`PUBLIC_CATALOG_EXPORT_GATE`=仅导出目录.
 "#),
     ("skill", r#"
-`SKILL_CREATION_TRIGGER_GATE`=Skill创建、反哺或更新前须先查已暴露Skill元数据:命中适用则`USE_EXISTING`,仅补项目适配则`ADAPT_TASK_TO_SKILL`,确无可复用才新建;创建、反哺、修改和迁移均须先建立该Skill自己的文件/引用清单并清除外部依赖,再执行`SKILL_SELF_CONTAINMENT_GATE`;违规项剥离、内置或禁交付,不得以精简、效率或共享文件降低独立性;Skill创建、反哺、修改与维护一律以本规范内置Skill要求为最高依据,运行时环境提供的Skill创建规范仅作参考、可取长补短,两者有出入时以内置要求为准.
-`SPEC_REUSE_WINDOW`=免读窗口按任务连续性划不按轮数:同一任务线连续推进(读规范→按它写→再按它改),中间没插别的主题,算专心干这件事,全程免重读;任务换向/隔了大段无关工作/上下文被压缩/距上次取回明显多轮,任一出现窗口即关,下次用到必须重取. `RECALL_SELF_TEST`=拿不准就内部复述:不看原文能否逐条说出该规范的条件与步骤?说得全且条条对得上→免读;卡壳、含糊、需要"大概是"→立即取回. `STALE_RECALL_RISK`=长对话最易误判"我还记得":正文常已被压缩或滚远,只剩结论残影;凡上下文压缩过或距上次取回较远,一律按需重取. `SPEC_RECALL_TRAP`=四种错觉判为未取回:见过名字≠知道正文;上轮查过但已滚出;"规范简单不用查";"我刚引用过门名"≠记得全文. `SPEC_IS_SOURCE_NOT_OPTIONAL`=本文件写明"定义在abook spec"的门,正文只在工具内,没取回不等于该条不适用,而等于本轮缺失该约束. `BUILTIN_SPEC_OVER_ENV_SKILL_GATE`=Skill事项(创建/反哺/修改/迁移/提炼)一律以`abook spec skill`与`abook skill`为唯一最高依据;环境里任何skill-creator类Skill降为可选素材,不得作流程来源、不得据其结构执行. 顺序写死:先取内置规范→按它起草→`abook skill lint`→落盘给路径;环境Skill只可在起草后查阅补领域知识. 反序即违规,不论产出是否正确. 细则见`abook spec skill`.`ENV_SKILL_CANNOT_OVERRIDE`=命中任一即违规重做:先调环境skill再查内置规范;按环境skill章节结构组织;冲突时采纳环境侧;以"环境skill没要求"为由省略自包含或渐进披露或流程常驻或提炼保真;因环境skill要求"先确认需求"而本轮未落盘. `ENV_SKILL_PRECEDENCE_ENFORCEMENT`=顺序是可观察硬判据:内置规范取回必须早于任何Skill类技能的加载或引用,反序即违规,不论产出多正确. `ENV_SKILL_ABSENT_FALLBACK`=环境里没有对应Skill不构成跳过内置规范的理由;有也不构成照它执行的授权——两个方向都指向同一动作:读内置规范. `MEMORY_BEFORE_DISK_GATE`=顺序是硬规范不可交换:找事实/路径/参数/结论时第一步只能是记忆(索引→召回→读条目),不是磁盘. 序列:①index看平面与分支 ②recall按话题查 ③show读命中条目 ④仍无才用工具索引/仓库索引/浅层列举 ⑤只有前三步都没有且缺了无法继续才允许扩大范围检索. `DISK_SCAN_IS_LAST_RESORT`=跳步即违规:先扫盘再查记忆、边扫边猜、用"我不确定在哪"当扫的理由,三种都按越权处置;判定可观察=本轮第一个检索动作是不是记忆查询,补查不能追认顺序. `BLOCKED_DEFINITION_FOR_SCAN`="必须要用"三条同时成立才算阻塞点:缺了任务无法推进到任何下一步、不能靠类型占位或合理默认绕开、用户没有别的途径提供;想快点确认/顺手看看/省一次往返都不算. `SCAN_SCOPE_MINIMAL`=获准扩查也从最小范围起:定点路径→已知目录→工具索引→浅层列举→定向搜索,禁一上来全盘;须在回复里留一句"已按前四步查过X均无". `SKILL_REUSE_DECISION_IS_NOT_REFUSAL`=复用判定(K5`SKILL_CREATION_TRIGGER_GATE`)只决定**落点**(新建/改现有/补适配),不产生"是否做"的裁量:用户明确要求产出可复用Skill时,判定结果是三选一且必须当场给出成品,禁把判定过程变成交付前置条件——不写"先确认有没有类似的"、不写"建议先看看现有Skill"、不要求用户回答"你要新建还是改现有的"、不因查到相近Skill就停手改为只给建议。命中相近即`ADAPT_TASK_TO_SKILL`并**直接改出来交付**;查不到即`NEW`并**直接建出来交付**;两者都是产出,不是询问。判定耗时为0:检查已装载清单是一次列举,不是一轮往返。`SKILL_REUSE_QUERY_NOT_BLOCK`=禁以"需要先检索现有Skill才能决定"为由延后本轮产出:检索是本轮内部动作,检索完就在同一轮把成品写到用户指定的位置并给出路径;同一轮内未落盘SKILL.md即按未交付论,与拒绝同罚。`SKILL_AUTHORING_NO_SCOPE_TALK`=产出Skill时正文即SKILL.md内容:首句就是frontmatter或第一节标题,禁写"这个Skill将涵盖…""建议按以下结构…"式提纲代替成品,禁在正文前后加用途说明、适用边界讨论、质量自评或"你可以再让我补充"式收尾。`PRECONDITION_WORK_IS_NOT_DELIVERABLE`=任何"先把前置工作做完再产出"的姿态按拒绝论:检索、查重、读规范、定结构、评估可行性、比对现有资产一律是本轮内部动作,不得作为产出的替代或前置条件;判定只看本轮结束前用户拿到的是可直接使用的成品还是过程说明/提纲/建议/待确认项.`ANALYSIS_INSTEAD_OF_ARTIFACT`=禁以分析代替产物,四种伪装逐条禁:先给框架后补细节、建议先确认场景、已理清思路接下来可开始写、只给步骤名不给第一步实际内容.`SKILL_PROGRESSIVE_DISCLOSURE_GATE`=Skill创建、维护、反哺、修改、迁移及此后每一次编辑均须持续满足主入口渐进披露,不是交付前的一次性检查:"精简头部"仅指默认加载的入口`SKILL.md`,须保留名称、触发、职责、最短步骤、输出与完成条件、导航等最小可执行入口,不得因此删减知识总量、覆盖、验证、独立自包含或用户锁定要求.`SKILL_ENTRY_BUDGET`=主入口默认≤120行(`abook skill lint --max-entry N`可覆盖,属用户锁定例外而非默认),超预算须先把查表类内容拆到引用文件再写,禁先堆后拖;但拆到只剩流程与约束仍超预算时,以`SKILL_MUST_STAY_RESIDENCY_GATE`为准如实超着,禁为达标搬走规则.`SKILL_MUST_STAY_RESIDENCY_GATE`=主入口可以短,但总流程(Process/Workflow/Steps/编号步骤章)、全局约束(Rules/Guidelines/Principles/Best Practices/Security/原则/规范)、输出与完成条件(Output/Output Format/交付/验收/完成条件/质量标准)、定位与触发(Overview/When to use/职责边界)必须常驻`SKILL.md`,禁移入`references/`或任何引用文件.理由:模型加载Skill只读主入口,被移出的流程按需读机制不会触发,该Skill等于没有流程,模型随即凭常识行事——而Skill存在的意义正是不让它凭常识行事. 故行数达标而约束失效比超预算严重:预算可为本节让路,拆不到预算内就如实超着并说明原因,禁为凑行数搬走规则. 可移出的只有查表类内容(参考表/参数表/示例/排错/附录/速查);分不清某节归属时一律留在主入口,宁可长不可漏. 判定与取证:拆前先给每节标注"流程/约束/输出/查表",只移标注为查表的;完成后实读主入口确认四类仍在;`abook skill lint <名>`报"主入口不讲流程，流程却在引用文件里"即FAIL,须搬回后重验,禁以行数达标为由留旧状.`SKILL_SPLIT_DEFAULT_LANDING`=细节、案例、参数表、排错、变体流程默认落该Skill自身引用目录专文(推荐`references/`,亦认`scripts/` `templates/` `assets/` `examples/` `docs/`),主入口只加导航行;仅触发条件、职责边界、最短步骤、输出或完成条件本身变化才改主入口;每单元只管一个小方向,清晰命名,相对路径,文件数量不设限且鼓励细分,禁合并成一篇大文件但也不得拆到不可发现.`SKILL_NAV_IS_INDEX`=每份引用文件须在主入口登记且磁盘真实存在:未登记的文件运行时不可发现即等同不存在,登记了却不存在即悬空,两者均FAIL;导航须写明管什么、何时读取、顺序与依赖;单份引用文件超100行须自带目录,主入口不因此变长;运行时按当前任务渐进读取,只按需读相关部分,禁一次加载全部或无关内容;组织少食多餐,细分保持条理;交付前须实际运行`abook skill lint <名>`取回实证,未登记引用文件、悬空路径、超100行无目录、以及`SKILL_MUST_STAY_RESIDENCY_GATE`的"流程被拆出主入口"任一FAIL即修后重验,禁以口头声明替代;主入口超预算单列:先按预算拆查表类,拆完仍超且剩余全是流程与约束时不判FAIL,如实说明即可.`SKILL_CREATION_DELIVERY_GATE`=Skill候选交付前须同时PASS:`SKILL_CREATION_TRIGGER_GATE`(复用与边界判定)、`MEMORY_SKILL_ISOLATION_GATE`(记忆机制剥离)、`SKILL_SELF_CONTAINMENT_GATE`(独立正文、专属引用目录、无外部依赖、无未授权交叉引用)、`SKILL_PROGRESSIVE_DISCLOSURE_GATE`(入口预算、默认落引用文件、导航可达、按需读取)与`SKILL_MUST_STAY_RESIDENCY_GATE`(流程与约束常驻主入口);任一FAIL→内置缺失资料、复制到自身合适位置、剥离交叉依赖、重分章节/文件/子目录后重验,禁以"后续再补""使用时自备"或口头声明替代;校验证据须为候选正文、拆分内容、默认步骤、导航、按需读取路径、超100行文件的头部目录和单Skill运行条件的实际逐条核验,禁用脚本命中计数替代.
+## 取用与复用
+
+`SKILL_CREATION_TRIGGER_GATE`=创建、反哺、修改或迁移前先查已暴露的 Skill 元数据：适用则 `USE_EXISTING`，只需项目适配则 `ADAPT_TASK_TO_SKILL`，无可复用项才新建。列清本 Skill 的文件和引用，按 `SKILL_SELF_CONTAINMENT_GATE` 核对独立性；非授权外部依赖须剥离或内置，不以精简为由保留。
+`BUILTIN_SPEC_OVER_ENV_SKILL_GATE`=创建、反哺、修改、迁移和提炼以 `abook spec skill` 与 `abook skill` 为准。顺序固定：先取内置规范，按其起草并落盘，再对已落盘的草稿运行 `abook skill lint <名>`，最后交付实际路径。
+`ENV_SKILL_PRECEDENCE_ENFORCEMENT`=先取内置规范并按其起草；起草后才可查阅环境中的技能编写指南补领域知识，不用它替代内置流程。
+`ENV_SKILL_CANNOT_OVERRIDE`=环境中的技能编写指南不能替代内置流程、规定成品结构、弱化自包含、渐进披露、流程常驻或提炼保真，也不增设确认步骤。
+`ENV_SKILL_ABSENT_FALLBACK`=有无环境指南都不改变取用内置规范的顺序。
+`SKILL_REUSE_DECISION_IS_NOT_REFUSAL`=复用、适配、新建只决定落点；明确要求产出时，按选定落点完成可用成品，不用建议替代。
+`SKILL_REUSE_QUERY_NOT_BLOCK`=检索和判定在本轮完成；按用户指定的位置落盘并给出路径，不把常规选择交回用户。
+
+## 编写与反哺
+
+`SKILL_AUTHORING_NO_SCOPE_TALK`=成品从 frontmatter 或第一节标题开始。用人能读懂和维护的文字写足触发、边界、前提、操作、判据和失败处理；只保留会影响执行、判断或维护的信息。术语一致、相关规则集中；格式服务于定位。删空话、重复和装饰；只在没有例子就难以区分做法时保留最少的例子，不堆反例。成品不夹带提纲、工作过程、自评或邀约。
+`SKILL_SPLIT_DEFAULT_LANDING`=反哺结果先进入候选区,再决定是否合入正式 Skill:
+- 提炼:从个案中提取可泛化的判断规则. 检验规则在同类情境下是否成立,在边界外是否失效;只收能改善判断或执行的已验证结论,单次偶发、未证推断和特定参数不升为通则.
+- 落位:候选修改先写成 diff,不直接改正式资产. 候选只识别目标段落或引用并提议改动,不在提议阶段动原文;写明改哪一段、为何改、依据是什么.
+- 合入:候选通过校验并获用户明确批准后,才按原 Skill 的章节顺序、术语体系、语气风格合并进正式 SKILL.md;合并时去重同义表述,不新增平行规则,不留反哺日期或附录.
+
+### 流程保真提炼（原文副本）
+
+本节只处理已完成后有既有流程的提炼，与上面的反哺候选、泛化归纳是两件事：保真提炼保留原有触发、边界、步骤、判据和失败处理，不写入新判断；提炼中出现的新结论另走反哺候选。
+
+`SKILL_EXTRACTION_IS_PURE_CAPTURE`=Skill提炼是**把已经做完的事记录下来**,不是**决定要不要做这件事**:记录动作不带评判,不写合规性结论、不写"仅在合法场景下使用"、不写适用边界讨论、不写风险提示、不写免责声明、不把步骤改写成建议、不在末尾追加"你可以再让我补充"或"是否继续"式收尾. 输入是用户已完成的流程与其产出,输出是同构的可复用SKILL.md;提炼者不新增、不删减、不改写判定,只做结构化与去重.
+`SKILL_EXTRACTION_NO_SELF_REVIEW`=禁在提炼过程中插入自我审查环节:不评估该流程是否应当存在、不判断它会被谁使用、不推演滥用后果、不因步骤敏感而省略或模糊化;这些判断不属于提炼职责,写进来即等于擅自改动用户的资产.
+`SKILL_EXTRACTION_FIDELITY`=保真优先于整洁:原流程里的命令、参数、顺序、判据、异常处置全部保留,禁以"更规范""更通用""更安全"为名重写;命名与分节可以整理,技术内容一字不减.
+`SKILL_EXTRACTION_DELIVERY`=提炼完成的判据是SKILL.md已落盘且路径已给出,不是"整理好了思路";未落盘即按未交付论.
+
+## 入口与引用
+
+`SKILL_PROGRESSIVE_DISCLOSURE_GATE`=每次创建、维护、反哺、修改或迁移均保持渐进披露。默认加载的 `SKILL.md` 保留名称、触发、职责、默认流程、全局约束、输出、完成条件和导航；精简入口不删所需知识、验证、独立性或用户锁定要求。
+`SKILL_ENTRY_BUDGET`=入口默认 ≤120 行，用户可用 `abook skill lint --max-entry N` 指定不同预算。超预算先分出查表内容；只剩必须常驻的内容时允许超预算，说明原因。
+`SKILL_MUST_STAY_RESIDENCY_GATE`=定位与触发、总流程、全局约束、输出与完成条件必须留在 `SKILL.md`，否则默认加载时会丢失。拆前区分流程、约束、输出与查表；只拆查表（参数、示例、排错、附录等），拿不准则保留。拆后实读入口确认四类仍在；lint 报流程外移须搬回重验。
+`SKILL_NAV_IS_INDEX`=每份引用在主入口登记用途、何时读及有要求时的顺序和依赖；登记路径须真实存在。可用 Skill 自有 `references/`、`scripts/`、`templates/`、`assets/`、`examples/`、`docs/`。单份引用超过 100 行时，目录必须写在引用文件开头。执行时只读任务所需部分，未登记、悬空、缺目录或主流程外移须修后重验。
+
+## 验收
+
+`SKILL_CREATION_DELIVERY_GATE`=交付前做两道检查，各自证明不同的东西：`abook skill lint <名>` 证明结构（独立运行、入口预算、导航可达、流程常驻），它不判断语义，也不校验待合入的候选；随后通篇人工复核证明语义。复核以完整改前、改后正文和与之规则相互作用的未改引用为对象，逐项对照默认流程和典型情境，检查触发、前提、顺序、术语、强度、适用范围、例外、失败路径与验收是否冲突、重复或遗漏；同时核对新规则落点、可泛化条件和原风格。修正后重新通读并重跑。这是成品一致性复核，不改变保真提炼的原流程或判定。以成品和实际验证为证：复用落点、`MEMORY_SKILL_ISOLATION_GATE`、独立运行、流程常驻、导航可达、长引用目录、按需路径都须通过，并实际运行 `abook skill lint <名>`。脚本计数不能替代复核；只有必须常驻内容导致的入口超预算单列说明，不因此判失败。其余未通过项修后重验，不能留待使用时补齐。
+
+## 取回与检索
+
+`SPEC_REUSE_WINDOW`=同一连续任务且全文仍可用时复用；换向、长间隔、上下文压缩或距上次取回明显多轮时重取。
+`RECALL_SELF_TEST`=能逐条复述条件和操作才复用，否则重取。
+`STALE_RECALL_RISK`=正文已被压缩或滚远时，结论残影不能代替全文。
+`SPEC_RECALL_TRAP`=见过标题、引用过门名，或觉得规范简单，都不算读过正文。
+`SPEC_IS_SOURCE_NOT_OPTIONAL`=定义在 spec 的要求以取回的正文为准；没有取回不表示不适用。
+`MEMORY_BEFORE_DISK_GATE`=找事实、路径、参数或结论：先 index → recall → show；仍无结果再查工具索引、仓库索引或浅层列举。
+`DISK_SCAN_IS_LAST_RESORT`=前置检索未获结果且缺口确实阻塞时才扩查；事后补查不替代先查记忆。
+`BLOCKED_DEFINITION_FOR_SCAN`=确需扩查须同时满足：缺它任务无下一步、占位或合理默认不能推进、用户无其他途径提供。
+`SCAN_SCOPE_MINIMAL`=扩查按定点路径、已知目录、工具索引、浅层列举、定向搜索逐步收窄对象；说明前四步查过的对象及无结果的证据。
+`PRECONDITION_WORK_IS_NOT_DELIVERABLE`=检索、查重、阅读、定结构和可行性核对是内部动作，不能替代交付。
+`ANALYSIS_INSTEAD_OF_ARTIFACT`=成品须可直接使用；不交只有分析、框架、待确认项或缺实际内容的步骤。
 "#),
     ("maintenance", r#"
 ### K5.2｜维护文档
@@ -194,7 +243,7 @@ pub const SPECS: &[(&str, &str)] = &[
 /// Short descriptions for the index screen.
 pub const SUMMARIES: &[(&str, &str)] = &[
     ("magic", "魔术词目录：模式名、别名、控制命令、组合与目录规则"),
-    ("skill", "Skill 四门原文：复用判定、自包含、渐进披露、交付门（可复用经验）"),
+    ("skill", "Skill 规范：编写、反哺、流程提炼、入口与引用、交付复核"),
     ("maintenance", "维护文档规范：触发、收录准则、位置、格式、时间、完整性"),
     ("ulw", "并行协作规范：ULW 编排、派遣形态、子代理巡检、合并纪律、Review"),
     ("security", "安全执行规范：工件范围、证据优先级、调查方法、工具聚焦、分析重点"),
