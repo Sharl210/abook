@@ -66,108 +66,68 @@ pub struct Hit {
     pub attach_bytes: u64,
 }
 
-/// Split a query into terms: whitespace / comma, keep CJK runs intact.
+/// Split a query into meaningful terms. Separators are punctuation used by model-generated
+/// keyword lists; `_` and `-` stay inside identifiers.
 pub fn terms(q: &str) -> Vec<String> {
-    // 切分规则：先按分隔符切开，再在**中英边界**处补切一刀。
-    //
-    // 只按空白/逗号切的时候，`abook并发写入` 会被当成一个 8 字 token 去做
-    // 字面匹配，而记录里写的是 `abook 并发写入`——一个空格之差，召回全灭。
-    // 实测：带空格能命中，去掉空格就"无命中"。
-    //
-    // 这是同一个老问题的第二处：之前修的是 BM25 那一路（整句中文做 token
-    // 必然全灭），字面这一路漏了。中文查询里中英混写极常见（工具名+中文），
-    // 不补这一刀就等于一半查询失效。
     let is_cjk = |c: char| (c as u32) >= 0x3400;
-    let mut out: Vec<String> = Vec::new();
-    for part in q.split(|c: char| c.is_whitespace() || c == ',' || c == '，' || c == ';') {
-        let t = part.trim();
-        if t.is_empty() {
-            continue;
-        }
-        // 在中英交界处切：`abook并发写入` → `abook` + `并发写入`
-        let chars: Vec<char> = t.chars().collect();
+    let separator = |c: char| c.is_whitespace() || matches!(c,
+        ',' | '，' | ';' | '；' | '、' | '|' | '/' | '\\' | ':' | '：' |
+        '.' | '。' | '!' | '！' | '?' | '？' | '(' | ')' | '（' | '）' |
+        '[' | ']' | '【' | '】' | '{' | '}' | '“' | '”' | '"' | '\'' |
+        '`' | '…' | '+' | '=');
+    let mut out = Vec::new();
+    for part in q.split(separator).map(str::trim).filter(|s| !s.is_empty()) {
+        let chars: Vec<char> = part.chars().collect();
         let mut start = 0usize;
         for i in 1..chars.len() {
             if is_cjk(chars[i]) != is_cjk(chars[i - 1]) {
                 let piece: String = chars[start..i].iter().collect();
-                if !piece.is_empty() {
-                    out.push(piece);
-                }
+                if !piece.is_empty() && piece.chars().count() >= 2 { out.push(piece); }
                 start = i;
             }
         }
         let tail: String = chars[start..].iter().collect();
-        if !tail.is_empty() {
-            out.push(tail);
-        }
+        if !tail.is_empty() && tail.chars().count() >= 2 { out.push(tail); }
     }
-    if out.is_empty() && !q.trim().is_empty() {
-        out.push(q.trim().to_string());
-    }
+    if out.is_empty() && !q.trim().is_empty() { out.push(q.trim().to_string()); }
+    out.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     out
 }
 
-/// Score one record against the query terms.
+/// Score one record against all query terms. A record may match a subset: exact and
+/// multi-term matches rank above a single-term match, but one useful term is not discarded.
 pub fn score_record(rec: &Record, qs: &[String]) -> Option<(i32, Tier, String)> {
-    let mut best: Option<(i32, Tier, String)> = None;
+    let mut total = 0i32;
+    let mut matched_terms = 0usize;
+    let mut why = Vec::new();
     for q in qs {
         let mut sc = 0;
-        let mut tier = Tier::Branch;
-        let mut why = Vec::new();
-        if ci_contains(&rec.get("KEYS"), q) {
-            sc += 100;
-            tier = Tier::Lexical;
-            why.push("KEYS");
-        }
-        if ci_contains(&rec.get("CONCEPTS"), q) {
-            sc += 80;
-            tier = Tier::Lexical;
-            why.push("CONCEPTS");
-        }
-        if ci_contains(&rec.get("ENTITIES"), q) {
-            sc += 70;
-            tier = Tier::Lexical;
-            why.push("ENTITIES");
-        }
-        if ci_contains(&rec.title(), q) {
-            sc += 60;
-            if tier == Tier::Branch {
-                tier = Tier::Lexical;
-            }
-            why.push("TITLE");
-        }
-        if ci_contains(&rec.get("ID"), q) {
-            sc += 90;
-            tier = Tier::Lexical;
-            why.push("ID");
-        }
-        if ci_contains(&rec.get("READ_WHEN"), q) {
-            sc += 40;
-            if tier == Tier::Branch {
-                tier = Tier::ReadWhen;
-            }
-            why.push("READ_WHEN");
-        }
-        if ci_contains(&rec.get("SUMMARY"), q) {
-            sc += 20;
-            if tier == Tier::Branch {
-                tier = Tier::ReadWhen;
-            }
-            why.push("SUMMARY");
-        }
-        if ci_contains(&rec.body, q) {
-            sc += 10;
-            why.push("BODY");
-        }
+        let mut fields = Vec::new();
+        if ci_contains(&rec.get("KEYS"), q) { sc += 100; fields.push("KEYS"); }
+        if ci_contains(&rec.get("CONCEPTS"), q) { sc += 80; fields.push("CONCEPTS"); }
+        if ci_contains(&rec.get("ENTITIES"), q) { sc += 70; fields.push("ENTITIES"); }
+        if ci_contains(&rec.title(), q) { sc += 60; fields.push("TITLE"); }
+        if ci_contains(&rec.get("ID"), q) { sc += 90; fields.push("ID"); }
+        if ci_contains(&rec.get("READ_WHEN"), q) { sc += 40; fields.push("READ_WHEN"); }
+        if ci_contains(&rec.get("SUMMARY"), q) { sc += 20; fields.push("SUMMARY"); }
+        if ci_contains(&rec.body, q) { sc += 10; fields.push("BODY"); }
         if sc > 0 {
-            let reason = why.join("+");
-            match &best {
-                Some((b, _, _)) if *b >= sc => {}
-                _ => best = Some((sc, tier, reason)),
-            }
+            matched_terms += 1;
+            total += sc;
+            why.push(format!("{}:{}", q, fields.join("+")));
         }
     }
-    best
+    if matched_terms == 0 { return None; }
+    // Breadth is a stronger signal than repeatedly matching one keyword. Keep the
+    // field weights, then add a modest coverage bonus so a 5/8 match beats a 1/8 match.
+    total += ((matched_terms * 40) / qs.len().max(1)) as i32;
+    let tier = if why.iter().any(|x| x.contains(":KEYS") || x.contains(":TITLE") || x.contains(":ID")) {
+        Tier::Lexical
+    } else if why.iter().any(|x| x.contains(":READ_WHEN") || x.contains(":SUMMARY")) {
+        Tier::ReadWhen
+    } else { Tier::Branch };
+    Some((total, tier, format!("关键词 {matched_terms}/{} {}", qs.len(), why.join(";"))))
 }
 
 /// Character n-gram windows for a term. Latin runs stay whole; CJK runs are
@@ -213,61 +173,38 @@ pub fn ngrams(term: &str) -> Vec<String> {
     out
 }
 
-/// Fallback scoring by n-gram overlap, used only when the whole-term pass
-/// found nothing for that term.
+/// Fallback scoring by n-gram overlap. Each query term is evaluated independently so
+/// an unmatched keyword does not erase useful partial matches.
 pub fn score_ngram(rec: &Record, qs: &[String]) -> Option<(i32, Tier, String)> {
     let mut total = 0i32;
-    let mut hits: Vec<String> = Vec::new();
-    // Coverage gate: a single stray fragment is noise, not a recall. Require
-    // at least half of the windows (and never fewer than two) to land.
-    let mut all_grams: Vec<String> = Vec::new();
+    let mut matched_terms = 0usize;
+    let mut detail = Vec::new();
     for q in qs {
-        all_grams.extend(ngrams(q));
-    }
-    all_grams.sort();
-    all_grams.dedup();
-    let need = if all_grams.len() <= 1 {
-        1
-    } else {
-        (all_grams.len() + 1) / 2
-    };
-    for q in qs {
-        for g in ngrams(q) {
+        let grams = ngrams(q);
+        if grams.is_empty() { continue; }
+        let mut hit = 0usize;
+        let mut term_score = 0i32;
+        for g in &grams {
             let mut sc = 0;
-            if ci_contains(&rec.get("KEYS"), &g) {
-                sc += 12;
-            }
-            if ci_contains(&rec.get("CONCEPTS"), &g) {
-                sc += 10;
-            }
-            if ci_contains(&rec.get("ENTITIES"), &g) {
-                sc += 8;
-            }
-            if ci_contains(&rec.title(), &g) {
-                sc += 7;
-            }
-            if ci_contains(&rec.get("READ_WHEN"), &g) {
-                sc += 4;
-            }
-            if ci_contains(&rec.get("SUMMARY"), &g) {
-                sc += 3;
-            }
-            if ci_contains(&rec.body, &g) {
-                sc += 2;
-            }
-            if sc > 0 {
-                total += sc;
-                if !hits.contains(&g) {
-                    hits.push(g);
-                }
-            }
+            if ci_contains(&rec.get("KEYS"), g) { sc += 12; }
+            if ci_contains(&rec.get("CONCEPTS"), g) { sc += 10; }
+            if ci_contains(&rec.get("ENTITIES"), g) { sc += 8; }
+            if ci_contains(&rec.title(), g) { sc += 7; }
+            if ci_contains(&rec.get("READ_WHEN"), g) { sc += 4; }
+            if ci_contains(&rec.get("SUMMARY"), g) { sc += 3; }
+            if ci_contains(&rec.body, g) { sc += 2; }
+            if sc > 0 { hit += 1; term_score += sc; }
+        }
+        let need = ((grams.len() + 1) / 2).max(1);
+        if hit >= need {
+            matched_terms += 1;
+            total += term_score + (hit as i32 * 3);
+            detail.push(format!("{q}:{hit}/{}", grams.len()));
         }
     }
-    if total == 0 || hits.len() < need {
-        return None;
-    }
-    let reason = format!("片段 {}/{} {}", hits.len(), all_grams.len(), hits.join("/"));
-    Some((total, Tier::Ngram, reason))
+    if matched_terms == 0 { return None; }
+    total += ((matched_terms * 20) / qs.len().max(1)) as i32;
+    Some((total, Tier::Ngram, format!("片段关键词 {matched_terms}/{} {}", qs.len(), detail.join(";"))))
 }
 
 /// Precision check: NOT_FOR exclusion and explicit scope.

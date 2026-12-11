@@ -787,17 +787,6 @@ impl Index {
         let mut scores = vec![0.0f64; self.docs.len()];
         let mut covered = vec![0usize; self.docs.len()];
 
-        let mut distinct: Vec<&String> = base.iter().collect();
-        distinct.sort();
-        distinct.dedup();
-        // 覆盖率门槛与 semantic.rs 保持同一口径：平方根量级。
-        // 中文口语虚词多，要求覆盖三成等于要求命中一半主题，会把整句判死。
-        let need = if distinct.len() >= 4 {
-            (distinct.len() as f64).sqrt().floor() as usize
-        } else {
-            1
-        };
-
         for t in &base {
             let plist = match self.postings.get(t) {
                 Some(p) => p,
@@ -828,8 +817,11 @@ impl Index {
         let mut rows: Vec<(usize, f64, String)> = scores
             .iter()
             .enumerate()
-            .filter(|(i, s)| **s > 0.0 && covered[*i] >= need && !self.docs[*i].title.is_empty())
-            .map(|(i, s)| (i, *s, format!("bm25/覆盖{}/{}", covered[i], need)))
+            .filter(|(i, s)| **s > 0.0 && covered[*i] > 0 && !self.docs[*i].title.is_empty())
+            .map(|(i, s)| {
+                let breadth = covered[i] as f64 / base.len().max(1) as f64;
+                (i, *s * (0.55 + 0.45 * breadth), format!("bm25/覆盖{}/{}", covered[i], base.len()))
+            })
             .collect();
         rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         if k > 0 {
@@ -1100,15 +1092,6 @@ impl Index {
         let mut scores: HashMap<u32, f64> = HashMap::new();
         let mut covered: HashMap<u32, usize> = HashMap::new();
 
-        let mut distinct: Vec<&String> = base.iter().collect();
-        distinct.sort();
-        distinct.dedup();
-        let need = if distinct.len() >= 4 {
-            (distinct.len() as f64).sqrt().floor() as usize
-        } else {
-            1
-        };
-
         for t in &base {
             let plist = match self.postings.get(t) {
                 Some(p) => p,
@@ -1120,9 +1103,7 @@ impl Index {
                 continue;
             }
             for (id, tf) in plist {
-                // 长度未知时用 tf 本身做归一化分母的近似：
-                // 词频越高说明记录越长，这与 BM25 的长度惩罚方向一致。
-                let denom = *tf as f64 + k1 * (1.0 - b + b * 1.0);
+                let denom = *tf as f64 + k1 * (1.0 - b + b);
                 *scores.entry(*id).or_insert(0.0) += idf * (*tf as f64 * (k1 + 1.0)) / denom;
                 *covered.entry(*id).or_insert(0) += 1;
             }
@@ -1130,8 +1111,11 @@ impl Index {
 
         let mut rows: Vec<(usize, f64, String)> = scores
             .into_iter()
-            .filter(|(id, s)| *s > 0.0 && covered.get(id).copied().unwrap_or(0) >= need)
-            .map(|(id, s)| (id as usize, s, "bm25shallow".to_string()))
+            .filter(|(id, s)| *s > 0.0 && covered.get(id).copied().unwrap_or(0) > 0)
+            .map(|(id, s)| {
+                let breadth = covered.get(&id).copied().unwrap_or(0) as f64 / base.len().max(1) as f64;
+                (id as usize, s * (0.55 + 0.45 * breadth), format!("bm25shallow/覆盖{}/{}", covered.get(&id).copied().unwrap_or(0), base.len()))
+            })
             .collect();
         rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         if k > 0 {

@@ -509,35 +509,45 @@ pub fn search_filtered(
 ) -> R<Value> {
     if query.trim().is_empty() { return Err(err("memory_search 需要非空 query")); }
     let root = root_path(root)?;
-    let needle = query.to_lowercase();
-    let matcher = if regex { Some(compile_lite_regex(&needle)?) } else { None };
-    // 闭包只读捕获 matcher/needle，与 hits 的可变借用互不干扰。
-    let matches = |hay: &str| -> bool {
-        match &matcher {
-            Some(program) => program.is_match(hay),
-            None => hay.contains(&needle),
-        }
-    };
-    let mut hits = Vec::new();
+    let normalized = panel_text(query);
+    let terms = panel_terms(&normalized);
+    let matcher = if regex { Some(compile_lite_regex(&normalized)?) } else { None };
+    let mut hits: Vec<(i32, String, Value)> = Vec::new();
     for item in records(&root, plane)? {
-        let hay = match fields {
-            SearchFields::All => [text(&item, "title"), text(&item, "content"), text(&item, "read_when")]
-                .into_iter().flatten().collect::<Vec<_>>().join("\n"),
-            SearchFields::Title => text(&item, "title").unwrap_or_default(),
-            SearchFields::Content => text(&item, "content").unwrap_or_default(),
-            SearchFields::ReadWhen => text(&item, "read_when").unwrap_or_default(),
+        let field_values = |item: &Value| -> Vec<String> {
+            match fields {
+                SearchFields::All => vec![text(item, "title").unwrap_or_default(), text(item, "content").unwrap_or_default(), text(item, "read_when").unwrap_or_default()],
+                SearchFields::Title => vec![text(item, "title").unwrap_or_default()],
+                SearchFields::Content => vec![text(item, "content").unwrap_or_default()],
+                SearchFields::ReadWhen => vec![text(item, "read_when").unwrap_or_default()],
+            }
         };
-        if matches(&hay.to_lowercase()) { hits.push(item); }
+        let values = field_values(&item).into_iter().map(|v| panel_text(&v)).collect::<Vec<_>>();
+        if let Some(program) = &matcher {
+            if values.iter().any(|v| program.is_match(v)) {
+                hits.push((1, text(&item, "id").unwrap_or_default(), item));
+            }
+            continue;
+        }
+        let joined = values.join("\n");
+        let exact = !normalized.is_empty() && joined.contains(&normalized);
+        let matched = terms.iter().filter(|term| values.iter().any(|value| value.contains(term.as_str()))).count();
+        if matched == 0 { continue; }
+        if terms.len() > 1 && matched == 1 && !is_distinctive_term(terms.iter().find(|term| values.iter().any(|value| value.contains(term.as_str()))).map(String::as_str).unwrap_or("")) {
+            continue;
+        }
+        let mut score = (matched as i32) * 100;
+        if exact { score += 500; }
+        if terms.len() > 1 && matched == terms.len() { score += 100; }
+        if values.first().is_some_and(|title| title.contains(&normalized)) { score += 80; }
+        hits.push((score, text(&item, "id").unwrap_or_default(), item));
     }
-    hits.sort_by_key(|v| text(v, "id").unwrap_or_default());
-    // 说明：下面这段是 search_filtered 的公共尾部，旧 search 通过它复用。
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let total = hits.len();
     let size = limit.clamp(1, 500);
     hits.truncate(size);
-    // 与列表同理：默认精简，`full` 才回整条。搜索一次常命中 20 条，
-    // 每条都给全文等于把整页正文倒进上下文。
-    let hits: Vec<Value> = if full { hits } else { hits.iter().map(slim_record).collect() };
-    Ok(object(vec![("items", Value::Array(hits)), ("total", Value::n(total.to_string())), ("limit", Value::n(size.to_string()))]))
+    let items: Vec<Value> = if full { hits.into_iter().map(|(_, _, v)| v).collect() } else { hits.iter().map(|(_, _, v)| slim_record(v)).collect() };
+    Ok(object(vec![("items", Value::Array(items)), ("total", Value::n(total.to_string())), ("limit", Value::n(size.to_string()))]))
 }
 
 /// 兼容入口：不带字段/正则参数的检索。
@@ -607,11 +617,27 @@ pub(crate) fn panel_text(query: &str) -> String {
     }).collect()
 }
 
+fn is_distinctive_term(term: &str) -> bool {
+    let cjk = term.chars().filter(|c| (*c as u32) >= 0x3400).count();
+    let latin = term.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    cjk >= 2 || latin >= 4 || term.chars().count() >= 4
+}
+
 pub(crate) fn panel_relevance(query: &str, terms: &[String], fields: &[&str]) -> Option<u8> {
     let fields: Vec<String> = fields.iter().map(|s| panel_text(s)).collect();
     if fields.iter().any(|field| field.contains(query)) { return Some(0); }
-    if terms.len() > 1 && terms.iter().all(|term| fields.iter().any(|field| field.contains(term))) { return Some(1); }
-    None
+    let matched: Vec<&String> = terms.iter().filter(|term| fields.iter().any(|field| field.contains(term.as_str()))).collect();
+    if matched.is_empty() { return None; }
+    // A single short acronym in a long model-generated query is usually noise
+    // (for example, an unrelated title ending in APK). Keep one-term partial
+    // matches only when the term itself is distinctive; exact/all-term matches
+    // remain unaffected.
+    if terms.len() > 1 && matched.len() == 1 {
+        if matched.len() == 1 && !is_distinctive_term(matched[0].as_str()) { return None; }
+    }
+    // Keep exact/all-term matches before partial matches, but never discard a
+    // useful subset when a model supplied extra context keywords.
+    Some(if matched.len() == terms.len() { 1 } else { 2 + (terms.len() - matched.len()).min(8) as u8 })
 }
 
 pub(crate) fn panel_terms(query: &str) -> Vec<String> {
@@ -628,7 +654,11 @@ pub(crate) fn panel_terms(query: &str) -> Vec<String> {
         split.push(c);
         prior = Some(c);
     }
-    split.split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
+    split.split(|c: char| c.is_whitespace() || matches!(c,
+        ',' | '，' | '、' | ';' | '；' | '.' | '。' | ':' | '：' |
+        '/' | '|' | '\\' | '-' | '_' | '+' | '＋' | '=' | '!' | '！' | '?' | '？' |
+        '(' | ')' | '（' | '）' | '[' | ']' | '【' | '】' | '{' | '}' | '`' |
+        '“' | '”' | '"' | '\''))
         .filter(|term| !term.is_empty()).map(str::to_string).collect()
 }
 

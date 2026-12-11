@@ -349,27 +349,6 @@ impl Index {
             v.dedup();
             v
         };
-        // 覆盖率门槛：一条记录至少要命中查询里这么多个词，才算"在讲这件事"。
-        //
-        // 这个比例调过两次，值得记下为什么是现在这个数：
-        //   * 原值 0.34 是从英文查询的经验搬来的。中文整句里虚词多
-        //     （应该/哪里/怎么/要不要），它们各自散落在不同记录里，凑不齐
-        //     34%，于是一句完全说得通的话被判 0 命中——实测「索引应该放哪里」
-        //     「写入的时候要不要更新索引」都是 RECALL_MISS，而每个词单独都能
-        //     搜到东西。这不是检索不到，是门槛把人挡在门外。
-        //   * 长查询里这个词数本来就多，要求覆盖三成等于要求"命中一半主题"，
-        //     对口语提问过严。
-        //
-        // 现在改成平方根量级：4 词要求 2、9 词要求 3、16 词要求 4。仍能挡住
-        // "只命中一个泛词"的记录（那类记录 RRF 里也排不上来），但不会把整句话
-        // 直接判死。
-        let need = if distinct.len() >= 4 {
-            (distinct.len() as f64).sqrt().floor() as usize
-        } else if distinct.len() >= 2 {
-            1
-        } else {
-            1
-        };
         let mut covered = vec![0usize; self.docs.len()];
         for (t, _) in &base {
             if let Some(pl) = self.postings.get(t) {
@@ -378,12 +357,15 @@ impl Index {
                 }
             }
         }
+        // Coverage is a ranking signal, not an eligibility gate. Model-generated
+        // queries often contain context words that no single record can contain;
+        // discarding a record for one missing term loses the useful partial hit.
         for (i, s) in scores.iter_mut().enumerate() {
-            if covered[i] < need {
+            if covered[i] == 0 {
                 *s = 0.0;
             } else {
-                // reward breadth of coverage, not just depth on one term
-                *s *= 1.0 + 0.25 * (covered[i] as f64 / distinct.len() as f64);
+                let ratio = covered[i] as f64 / distinct.len().max(1) as f64;
+                *s *= 0.55 + 0.45 * ratio;
             }
         }
 
