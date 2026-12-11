@@ -533,9 +533,6 @@ pub fn search_filtered(
         let exact = !normalized.is_empty() && joined.contains(&normalized);
         let matched = terms.iter().filter(|term| values.iter().any(|value| value.contains(term.as_str()))).count();
         if matched == 0 { continue; }
-        if terms.len() > 1 && matched == 1 && !is_distinctive_term(terms.iter().find(|term| values.iter().any(|value| value.contains(term.as_str()))).map(String::as_str).unwrap_or("")) {
-            continue;
-        }
         let mut score = (matched as i32) * 100;
         if exact { score += 500; }
         if terms.len() > 1 && matched == terms.len() { score += 100; }
@@ -620,7 +617,7 @@ pub(crate) fn panel_text(query: &str) -> String {
 fn is_distinctive_term(term: &str) -> bool {
     let cjk = term.chars().filter(|c| (*c as u32) >= 0x3400).count();
     let latin = term.chars().filter(|c| c.is_ascii_alphabetic()).count();
-    cjk >= 2 || latin >= 4 || term.chars().count() >= 4
+    cjk >= 2 || latin >= 5 || term.chars().any(|c| c.is_ascii_digit())
 }
 
 pub(crate) fn panel_relevance(query: &str, terms: &[String], fields: &[&str]) -> Option<u8> {

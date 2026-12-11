@@ -448,6 +448,12 @@ def test_memory_tools():
         search = send(p, request("m3", "tools/call", {"name": "memory_search", "arguments": {"root": root, "query": "第二行", "plane": "explicit"}}))
         assert len(search["result"]["structuredContent"]["items"]) == 1
         assert search["result"]["structuredContent"]["total"] == 1
+        partial_search = send(p, request("m3-partial", "tools/call", {"name": "memory_search", "arguments": {"root": root, "query": "第一行 不存在的上下文", "plane": "explicit"}}))
+        assert partial_search["result"]["isError"] is False, partial_search
+        assert partial_search["result"]["structuredContent"]["total"] >= 1, partial_search
+        partial_recall = send(p, request("m3-recall", "tools/call", {"name": "memory_recall", "arguments": {"root": root, "query": "第一行；第二行"}}))
+        assert partial_recall["result"]["isError"] is False, partial_recall
+        assert partial_recall["result"]["structuredContent"]["total"] >= 1, partial_recall
         context = send(p, request("m4", "tools/call", {"name": "memory_context", "arguments": {"root": root}}))
         assert context["result"]["structuredContent"]["planes"]["explicit"] == 4
         exported = send(p, request("m4b", "tools/call", {"name": "memory_export", "arguments": {"root": root}}))

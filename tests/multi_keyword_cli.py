@@ -54,12 +54,12 @@ with tempfile.TemporaryDirectory(prefix="abook-multi-keyword-") as tmp:
     assert recalled["total"] >= 3 and recalled["items"][0]["id"] == ids["both"]
 
     # Dedicated vault search may inspect body text, but ordinary memory search may not.
-    call("vault", "put", "multi-key", "--purpose", "关键词回归", "--stdin", stdin="索引 召回 凭据正文")
+    call("vault", "put", "multi-key", "--purpose", "关键词回归", "--stdin", stdin="索引 召回 vaultbodyonlymarker")
     vault_partial = call("vault", "search", "--stdin", stdin="索引 缺失上下文")
     assert vault_partial["total"] == 1 and vault_partial["items"][0]["ident"] == "multi-key"
-    assert vault_partial["items"][0]["body"] == "索引 召回 凭据正文"
+    assert vault_partial["items"][0]["body"] == "索引 召回 vaultbodyonlymarker"
     vault_meta = call("vault", "search", "--stdin", "--metadata-only", stdin="索引 缺失上下文")
     assert vault_meta["total"] == 1 and "body" not in vault_meta["items"][0]
-    assert call("memory", "search", "--query", "凭据正文")["total"] == 0
+    assert call("memory", "search", "--query", "vaultbodyonlymarker")["total"] == 0
 
 print("multi-keyword search: partial matches, punctuation, normalization, vault boundary and ranking OK")
