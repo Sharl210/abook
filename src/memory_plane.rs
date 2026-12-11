@@ -533,6 +533,9 @@ pub fn search_filtered(
         let exact = !normalized.is_empty() && joined.contains(&normalized);
         let matched = terms.iter().filter(|term| values.iter().any(|value| value.contains(term.as_str()))).count();
         if matched == 0 { continue; }
+        if terms.len() > 1 && matched == 1 && !is_distinctive_term(terms.iter().find(|term| values.iter().any(|value| value.contains(term.as_str()))).map(String::as_str).unwrap_or("")) {
+            continue;
+        }
         let mut score = (matched as i32) * 100;
         if exact { score += 500; }
         if terms.len() > 1 && matched == terms.len() { score += 100; }
