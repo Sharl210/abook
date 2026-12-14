@@ -1,6 +1,6 @@
 [package]
 name = "abook"
-version = "1.0.0"
+version = "1.9.7"
 edition = "2021"
 rust-version = "1.70"
 description = "AgentsBook memory book CLI: single-binary, zero-dependency memory store operations"

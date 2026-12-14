@@ -236,6 +236,7 @@ fn records_with_status(root: &Path, plane: Option<&str>, include_deleted: bool) 
     // 只扫六个普通平面就再也读不到它们，`index` 的 deleted 计数恒为 0、
     // `memory_trash`（回收站）永远是空的。
     let planes: Vec<&str> = match plane {
+        Some(p) if include_deleted && p != TOMBSTONE_PLANE => vec![p, TOMBSTONE_PLANE],
         Some(p) => vec![p],
         None if include_deleted => PLANES.iter().copied().chain(std::iter::once(TOMBSTONE_PLANE)).collect(),
         None => PLANES.to_vec(),
@@ -258,6 +259,12 @@ fn records_with_status(root: &Path, plane: Option<&str>, include_deleted: bool) 
                 Some("md") => legacy_value(&path, p, &raw)?,
                 _ => continue,
             };
+            // 墓碑共用一个物理目录，限定普通平面时按记录保留的逻辑归属筛选。
+            if p == TOMBSTONE_PLANE {
+                if let Some(want) = plane.filter(|name| *name != TOMBSTONE_PLANE) {
+                    if value.str("plane") != Some(want) { continue; }
+                }
+            }
             if include_deleted || text(&value, "status").as_deref() != Some("deleted") { out.push(value); }
         }
     }
@@ -420,7 +427,7 @@ pub fn outline(root: &str) -> R<Value> {
 
 
 pub fn write(root: &str, plane: &str, title: &str, read_when: &str, content: &str) -> R<Value> {
-    if !plane_ok(plane) { return Err(err(format!("未知记忆平面: {plane}"))); }
+    if !PLANES.contains(&plane) { return Err(err(format!("未知普通记忆平面: {plane}"))); }
     if title.trim().is_empty() || content.is_empty() { return Err(err("memory_write 需要非空 title 和 content")); }
     let root = resolve_memory_path(root)?;
     let _lock = LibLock::acquire(&root, 30)?;
@@ -450,6 +457,113 @@ struct LocatedRecord { plane: String, path: PathBuf, value: Value, raw: String, 
 // 用实际读到的原始字节比对；JSON 序列化只用于生成新的写入内容。
 fn write_record_cas(located: &LocatedRecord, value: &Value) -> R<()> {
     crate::util::write_atomic_cas(&located.path, &mcp_json::stringify(value), &located.raw)
+}
+
+// 先写保留的记录，后写来源的软删标记。第二次 CAS 失败时按已写字节校验并还原
+// 主记录的原始字节（包括旧 JSON 的空白和键序），不要覆盖期间的其他编辑。
+fn write_record_pair(primary: &LocatedRecord, merged: &Value, secondary: &LocatedRecord, deleted: &Value) -> R<()> {
+    let rendered = mcp_json::stringify(merged);
+    crate::util::require_unchanged(&secondary.path, &secondary.raw)?;
+    crate::util::write_atomic_cas(&primary.path, &rendered, &primary.raw)?;
+    if let Err(cause) = write_record_cas(secondary, deleted) {
+        if let Err(undo) = crate::util::write_atomic_cas(&primary.path, &primary.raw, &rendered) {
+            return Err(err(format!("{}；主记录回滚失败，请先核对 {}，不要重复合并：{}",
+                cause.msg(), primary.path.display(), undo.msg())));
+        }
+        return Err(cause);
+    }
+    Ok(())
+}
+
+// 墓碑目录是物理位置，不是逻辑归属；合并、拆分留下的已删来源也可能仍在原目录。
+fn require_active(record: &LocatedRecord) -> R<()> {
+    if !PLANES.contains(&record.plane.as_str()) || record.value.str("status") != Some("active") {
+        return Err(err("仅能操作活动记录；已删除的记录请先用 memory restore 恢复"));
+    }
+    if record.value.str("plane") != Some(record.plane.as_str()) {
+        return Err(err(format!("记录归属与实际位置不一致: {}", record.path.display())));
+    }
+    Ok(())
+}
+
+// 在库锁内用 rename 搬原件，绝不先创建第二个可被检索到的同 ID 文件。
+// 每一步都检查目标（包括空目录）；后续失败时按相反顺序复原。锁外编辑不受库锁保护。
+fn rename_to_free_path(from: &Path, to: &Path) -> R<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => return Err(err(format!("移动目标已存在，拒绝覆盖: {}", to.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    fs::rename(from, to).map_err(|e| EE::Io(format!("移动 {} 到 {} 失败: {e}", from.display(), to.display())))
+}
+
+fn move_then_commit(moves: &[(PathBuf, PathBuf)], commit: impl FnOnce() -> R<()>) -> R<()> {
+    let mut done = 0;
+    let result = (|| {
+        for (from, to) in moves {
+            rename_to_free_path(from, to)?;
+            done += 1;
+        }
+        commit()
+    })();
+    if let Err(cause) = result {
+        let mut failures = Vec::new();
+        for (from, to) in moves[..done].iter().rev() {
+            if let Err(undo) = rename_to_free_path(to, from) { failures.push(undo.msg().to_string()); }
+        }
+        if !failures.is_empty() {
+            return Err(err(format!("{}；回滚未完成，请核对原件位置：{}", cause.msg(), failures.join("；"))));
+        }
+        return Err(cause);
+    }
+    Ok(())
+}
+
+fn relocate_record(source: &LocatedRecord, dest: &Path, value: &Value) -> R<()> {
+    let src = &source.path;
+    if src.file_stem() != dest.file_stem() {
+        return Err(err("记录文件名与 ID 不一致，拒绝自动改名以免附件失联"));
+    }
+    let stem = src.file_stem().and_then(|s| s.to_str()).ok_or_else(|| err("记录文件名无效"))?;
+    let mut moves = Vec::new();
+    let mut destination_has_dirs = false;
+    let is_dir = |path: &Path| -> R<bool> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => Ok(true),
+            Ok(_) => Err(err(format!("附件路径不是普通目录: {}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    };
+    // 对所有可识别的后缀逐个检查。目录归属不明确时不能偷偷合并两份文件域。
+    for suffix in crate::attach::RECOGNISED {
+        let name = format!("{stem}-{suffix}");
+        let from = src.with_file_name(&name);
+        let to = dest.with_file_name(&name);
+        destination_has_dirs |= is_dir(&to)?;
+        if is_dir(&from)? { moves.push((from, to)); }
+    }
+    if !moves.is_empty() && src.with_extension("md").try_exists()? {
+        return Err(err("同名旧格式记录可能共用附件，拒绝自动移动"));
+    }
+    if dest.try_exists()? || dest.with_extension("md").try_exists()? {
+        return Err(err(format!("目标记录已存在，拒绝覆盖: {}", dest.display())));
+    }
+    let manifest = source.value.str("attachment_manifest").or_else(|| source.value.str("legacy_attach")).unwrap_or("");
+    if destination_has_dirs {
+        // 旧版只搬软删 JSON，附件仍在原处。仅在恢复时且清单逐字匹配才认领。
+        if source.plane != TOMBSTONE_PLANE || !moves.is_empty() || manifest.is_empty()
+            || crate::attach::render_list(&crate::attach::scan(dest).items) != manifest {
+            return Err(err(format!("目标已有附件目录，拒绝覆盖或混用: {}", dest.display())));
+        }
+    } else if moves.is_empty() && !manifest.is_empty() {
+        return Err(err("清单中的附件目录缺失，拒绝移动；请先核对附件位置"));
+    }
+    fs::create_dir_all(dest.parent().ok_or_else(|| err("目标记录缺少父目录"))?)?;
+    let rendered = mcp_json::stringify(value);
+    crate::util::require_unchanged(src, &source.raw)?;
+    moves.push((src.clone(), dest.to_path_buf()));
+    move_then_commit(&moves, || crate::util::write_atomic_cas(dest, &rendered, &source.raw))
 }
 
 fn locate_record(root: &Path, id: &str) -> R<Option<LocatedRecord>> {
@@ -503,6 +617,7 @@ pub fn search_filtered(
     query: &str,
     plane: Option<&str>,
     limit: usize,
+    offset: usize,
     fields: SearchFields,
     regex: bool,
     full: bool,
@@ -513,7 +628,7 @@ pub fn search_filtered(
     let terms = panel_terms(&normalized);
     let matcher = if regex { Some(compile_lite_regex(&normalized)?) } else { None };
     let mut hits: Vec<(i32, String, Value)> = Vec::new();
-    for item in records(&root, plane)? {
+    for item in records(&root, plane.filter(|p| *p != "all"))? {
         let field_values = |item: &Value| -> Vec<String> {
             match fields {
                 SearchFields::All => vec![text(item, "title").unwrap_or_default(), text(item, "content").unwrap_or_default(), text(item, "read_when").unwrap_or_default()],
@@ -545,14 +660,18 @@ pub fn search_filtered(
     hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let total = hits.len();
     let size = limit.clamp(1, 500);
-    hits.truncate(size);
-    let items: Vec<Value> = if full { hits.into_iter().map(|(_, _, v)| v).collect() } else { hits.iter().map(|(_, _, v)| slim_record(v)).collect() };
-    Ok(object(vec![("items", Value::Array(items)), ("total", Value::n(total.to_string())), ("limit", Value::n(size.to_string()))]))
+    let start = offset.min(total);
+    let items = hits.into_iter().skip(start).take(size)
+        .map(|(_, _, value)| if full { value } else { slim_record(&value) }).collect();
+    Ok(object(vec![
+        ("items", Value::Array(items)), ("total", Value::n(total.to_string())),
+        ("limit", Value::n(size.to_string())), ("offset", Value::n(start.to_string())),
+    ]))
 }
 
 /// 兼容入口：不带字段/正则参数的检索。
 pub fn search(root: &str, query: &str, plane: Option<&str>, limit: usize) -> R<Value> {
-    search_filtered(root, query, plane, limit, SearchFields::All, false, false)
+    search_filtered(root, query, plane, limit, 0, SearchFields::All, false, false)
 }
 
 /// 面板主动搜索：凭据只匹配保险箱元数据；普通索引和 AI 召回不走此入口。
@@ -1036,6 +1155,7 @@ pub(crate) fn edit_record(root: &str, id: &str, expected_revision: &str, edit: i
     let (title, read_when, content, fields) = edit(current)?;
     let (title, read_when, content) = (title.as_deref(), read_when.as_deref(), content.as_deref());
     let fields = fields.as_slice();
+    for (key, _) in fields { validate_edit_field(key)?; }
     if located.legacy { return legacy_update(&located, current, title, read_when, content, None, fields); }
     let mut map = match current.clone() { Value::Object(m) => m, _ => return Err(err("记忆记录必须是对象")) };
     if let Some(v) = title { map.insert("title".into(), Value::s(v)); }
@@ -1043,13 +1163,6 @@ pub(crate) fn edit_record(root: &str, id: &str, expected_revision: &str, edit: i
     if let Some(v) = content { map.insert("content".into(), Value::s(v)); }
     for (key, value) in fields {
         let normalized = key.trim().to_ascii_lowercase();
-        if normalized.is_empty() || normalized == "id" {
-            return Err(err("字段编辑不接受 id；改身份请用迁移工具"));
-        }
-        // revision/updated_at 由工具维护，调用方写它们会破坏并发保护。
-        if matches!(normalized.as_str(), "revision" | "updated_at" | "created_at") {
-            return Err(err(format!("字段 {normalized} 由工具维护，不接受直接编辑")));
-        }
         map.insert(normalized, Value::s(value));
     }
     let next = version_of(&current).parse::<u64>().unwrap_or(1).saturating_add(1);
@@ -1057,6 +1170,18 @@ pub(crate) fn edit_record(root: &str, id: &str, expected_revision: &str, edit: i
     let next = Value::Object(map);
     write_record_cas(&located, &next)?;
     Ok(next)
+}
+
+fn validate_edit_field(key: &str) -> R<()> {
+    let normalized = key.trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized == "id" {
+        return Err(err("字段编辑不接受 id；改身份请用迁移工具"));
+    }
+    if matches!(normalized.as_str(), "revision" | "memory_revision" | "updated_at" | "created_at"
+        | "plane" | "status" | "attachment_manifest" | "merged_from" | "merged_into" | "split_into") {
+        return Err(err(format!("字段 {normalized} 由工具维护，不接受直接编辑")));
+    }
+    Ok(())
 }
 
 pub fn delete(root: &str, id: &str, expected_revision: &str) -> R<Value> {
@@ -1071,37 +1196,22 @@ fn update_status(root: &str, id: &str, expected_revision: &str, status: &str) ->
     let root = resolve_memory_path(root)?; let _lock = LibLock::acquire(&root, 30)?; verify_layout(&root)?; let located = locate_record(&root, id)?.ok_or_else(|| err(format!("没有找到记忆记录: {id}")))?;
     let current = located.value.clone();
     if version_of(&current) != expected_revision { return Err(err("记忆 revision 冲突")); }
-    if located.legacy { return legacy_update(&located, &current, None, None, None, Some(status), &[]); }
+    if status == "deleted" {
+        require_active(&located)?;
+    } else if current.str("status") != Some("deleted") {
+        return Err(err("只有已删除的记录可以恢复"));
+    }
     let plane = text(&current, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
+    if !PLANES.contains(&plane.as_str()) { return Err(err("无法确定记录原属的普通平面，拒绝自动恢复")); }
+    if located.legacy { return legacy_update(&located, &current, None, None, None, Some(status), &[]); }
     let mut map = match current.clone() { Value::Object(m) => m, _ => return Err(err("记忆记录必须是对象")) };
     let next = version_of(&current).parse::<u64>().unwrap_or(1).saturating_add(1);
     map.insert("status".into(), Value::s(status)); map.insert("revision".into(), Value::n(next.to_string())); map.insert("updated_at".into(), Value::n(now().to_string()));
-    let next_value = Value::Object(map);
-
-    // 软删要真的搬到墓碑平面，不能只改 status 留在原平面。
-    // 否则库里会出现"status=deleted 但躺在 soul/ 里"的记录：`reconcile` 按
-    // "活动记录在原平面、已删记录在 tombstones"对账，两边算不一致，报
-    // `soul 盘上 1 条 / 可解析 0 条` 并 rc=5。
-    // 源路径取记录**实际所在**位置（`located.plane`），不是 `plane` 字段。
-    // 软删过的记录躺在 tombstones/ 里，而 plane 字段仍写着 explicit；用字段去
-    // 拼源路径会指向一个不存在的文件，`write_atomic_cas` 于是拒绝写入。
-    let source_path = located.path.clone();
-    let source_plane = located.plane.clone();
-    let target_plane: String = if status == "deleted" {
-        TOMBSTONE_PLANE.to_string()
-    } else {
-        plane.clone()
-    };
-    // `plane` 字段不改：它是逻辑归属，物理目录只是存放位置。改字段会让
-    // `index` 按平面过滤时漏掉这条记录、total 少算。
-    let final_value = next_value;
-    if target_plane != source_plane {
-        let target_path = record_path(&root, &target_plane, id)?;
-        if let Some(parent) = target_path.parent() { fs::create_dir_all(parent)?; }
-        // 先写新位置、再删旧文件：中途失败最多留两份，不会两头都没有。
-        // 写用 write_atomic 而不是 CAS——这是新位置，没有"旧内容"可比对。
-        crate::util::write_atomic(&target_path, &mcp_json::stringify(&final_value))?;
-        if source_path.exists() { fs::remove_file(&source_path)?; }
+    // JSON 内保留原归属；恢复原地软删的合并来源时不搬文件。
+    let final_value = Value::Object(map);
+    let target_plane = if status == "deleted" { TOMBSTONE_PLANE } else { plane.as_str() };
+    if target_plane != located.plane {
+        relocate_record(&located, &record_path(&root, target_plane, id)?, &final_value)?;
     } else {
         write_record_cas(&located, &final_value)?;
     }
@@ -1201,7 +1311,7 @@ pub fn validate_record_path_and_body(root: &std::path::Path, path: &str, body: &
 /// 目标平面已有同 ID 记录时直接报错，不覆盖：那说明调用方指错了对象，
 /// 静默覆盖会让一条真实记录凭空消失。
 pub fn move_plane(root: &str, id: &str, to_plane: &str, expected_revision: &str) -> R<Value> {
-    if !plane_ok(to_plane) { return Err(err(format!("未知记忆平面: {to_plane}"))); }
+    if !PLANES.contains(&to_plane) { return Err(err(format!("未知普通记忆平面: {to_plane}"))); }
     let root = resolve_memory_path(root)?;
     let _lock = LibLock::acquire(&root, 30)?;
     verify_layout(&root)?;
@@ -1213,7 +1323,8 @@ pub fn move_plane(root: &str, id: &str, to_plane: &str, expected_revision: &str)
             version_of(&current)
         )));
     }
-    let from_plane = text(&current, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
+    require_active(&located)?;
+    let from_plane = located.plane.clone();
     if from_plane == to_plane {
         return Err(err(format!("记录已在 {to_plane} 平面，无需移动")));
     }
@@ -1232,19 +1343,7 @@ pub fn move_plane(root: &str, id: &str, to_plane: &str, expected_revision: &str)
     map.insert("updated_at".into(), Value::n(now().to_string()));
     let moved = Value::Object(map);
 
-    let dest = file_for(&root, to_plane, id)?;
-    if dest.exists() {
-        return Err(err(format!(
-            "目标平面已有同 ID 记录，拒绝覆盖: {id} in {to_plane}"
-        )));
-    }
-    let src = record_path(&root, &from_plane, id)?;
-    // 目标是新建文件，不是覆盖：`write_atomic_cas` 的语义是"我读到的旧字节
-    // 必须仍然在"，目标不存在时它会把新建判成"文件被删除后重建"而拒绝。
-    // 这里用普通原子写，先写目标、成功后删源——中途失败时两个文件都在，
-    // 后果只是多一条重复记录（可检测可清理），而不是凭空丢一条。
-    crate::util::write_atomic(&dest, &mcp_json::stringify(&moved))?;
-    fs::remove_file(&src)?;
+    relocate_record(&located, &record_path(&root, to_plane, id)?, &moved)?;
     Ok(object(vec![
         ("id", Value::s(id)),
         ("from_plane", Value::s(from_plane)),
@@ -1570,6 +1669,8 @@ pub fn merge(
     if primary.legacy || secondary.legacy {
         return Err(err("旧迁移记录暂不支持合并：它们的字段编码与平面映射需要单独处理，强行合并会丢 legacy_ids"));
     }
+    require_active(&primary)?;
+    require_active(&secondary)?;
     let primary_plane = text(&primary.value, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
     let mut map = match primary.value.clone() {
         Value::Object(m) => m,
@@ -1678,9 +1779,7 @@ pub fn merge(
     secondary_map.insert("revision".into(), Value::n(secondary_next.to_string()));
     secondary_map.insert("updated_at".into(), Value::n(now().to_string()));
     secondary_map.insert("merged_into".into(), Value::s(primary_id));
-    crate::util::require_unchanged(&secondary.path, &secondary.raw)?;
-    write_record_cas(&primary, &merged)?;
-    write_record_cas(&secondary, &Value::Object(secondary_map))?;
+    write_record_pair(&primary, &merged, &secondary, &Value::Object(secondary_map))?;
 
     Ok(object(vec![
         ("id", Value::s(primary_id)),
@@ -1822,6 +1921,7 @@ pub fn split(
         if located.legacy {
             return Err(err("旧迁移记录暂不支持拆分：其字段编码与平面映射需单独处理"));
         }
+        require_active(&located)?;
         let source_plane = text(&located.value, "plane").ok_or_else(|| err("记忆记录缺少 plane"))?;
         let target_plane = plane.unwrap_or(&source_plane).to_string();
         if !plane_ok(&target_plane) { return Err(err(format!("未知记忆平面: {target_plane}"))); }
@@ -1954,7 +2054,6 @@ pub fn plan_record_updates(
                 version_of(&current)
             )));
         }
-        let plane = text(&current, "plane").ok_or_else(|| err(format!("记录 {id} 缺少 plane")))?;
         let mut map = match current.clone() {
             Value::Object(m) => m,
             _ => return Err(err("记忆记录必须是对象")),
@@ -1967,17 +2066,17 @@ pub fn plan_record_updates(
             if !matches!(v.as_str(), "active" | "deleted") {
                 return Err(err(format!("记录 {id} 的 status 只能是 active 或 deleted")));
             }
+            // 文件事务只更新原位内容，不会搬文件。不能把墓碑改成无人可见的
+            // active，也不能在逻辑归属目录再生成一份同 ID 副本。
+            if v == "active" && located.plane == TOMBSTONE_PLANE {
+                return Err(err(format!("记录 {id} 位于墓碑目录，请先用 memory restore 恢复")));
+            }
             map.insert("status".into(), Value::s(v));
         }
         if let Some(Value::Object(fields)) = request.get("fields") {
             for (key, value) in fields {
+                validate_edit_field(key)?;
                 let normalized = key.trim().to_ascii_lowercase();
-                if normalized.is_empty() || normalized == "id" {
-                    return Err(err("字段编辑不接受 id；改身份请用迁移工具"));
-                }
-                if matches!(normalized.as_str(), "revision" | "updated_at" | "created_at") {
-                    return Err(err(format!("字段 {normalized} 由工具维护，不接受直接编辑")));
-                }
                 let rendered = match value {
                     Value::String(s) => s.clone(),
                     Value::Number(n) => n.clone(),
@@ -1991,8 +2090,7 @@ pub fn plan_record_updates(
         map.insert("revision".into(), Value::n(next.to_string()));
         map.insert("updated_at".into(), Value::n(now().to_string()));
         let next_value = Value::Object(map);
-        let path = record_path(&root_path_buf, &plane, &id)?;
-        let rel = path
+        let rel = located.path
             .strip_prefix(&root_path_buf)
             .map_err(|_| err("记录路径越出库根"))?
             .to_string_lossy()
@@ -2011,20 +2109,221 @@ pub fn plan_record_updates(
 mod edit_tests {
     use super::*;
 
+    struct Book(PathBuf);
+    impl Book {
+        fn new() -> Self {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let root = std::env::temp_dir().join(format!("abook-edit-{}-{nanos}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let book = Self(fs::canonicalize(root).unwrap());
+            initialize_layout(book.name()).unwrap();
+            assert_eq!(root_path(book.name()).unwrap(), book.0);
+            assert_eq!(context(book.name()).unwrap().get("total"), Some(&Value::n("0")));
+            book
+        }
+        fn name(&self) -> &str { self.0.to_str().unwrap() }
+        fn add(&self, plane: &str, title: &str) -> String {
+            text(&write(self.name(), plane, title, "", "fixture body").unwrap(), "id").unwrap()
+        }
+        fn path(&self, plane: &str, id: &str) -> PathBuf { file_for(&self.0, plane, id).unwrap() }
+    }
+    impl Drop for Book {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    fn ids(page: &Value) -> Vec<String> {
+        let Some(Value::Array(rows)) = page.get("items") else { panic!("missing items") };
+        rows.iter().map(|row| text(row, "id").unwrap()).collect()
+    }
+
+    #[test]
+    fn deleted_records_are_scoped_by_logical_plane_and_cannot_be_moved_or_merged() {
+        let db = Book::new();
+        let book = db.name();
+        let a = db.add("explicit", "discarded");
+        let b = db.add("rules", "survivor");
+        let c = db.add("rules", "discarded too");
+        assert!(write(book, TOMBSTONE_PLANE, "bad", "", "body").is_err());
+        assert!(move_plane(book, &b, TOMBSTONE_PLANE, "1").is_err());
+        delete(book, &a, "1").unwrap();
+        delete(book, &c, "1").unwrap();
+        let before = fs::read(db.path(TOMBSTONE_PLANE, &a)).unwrap();
+        assert!(move_plane(book, &a, "rules", "2").is_err());
+        assert!(merge(book, &a, &b, None, "2", "1").is_err());
+        assert!(merge(book, &b, &a, None, "1", "2").is_err());
+        assert!(split(book, &a, "2", Some(" "), None).is_err());
+        assert_eq!(fs::read(db.path(TOMBSTONE_PLANE, &a)).unwrap(), before);
+        assert_eq!(read(book, &b).unwrap().str("status"), Some("active"));
+        assert_eq!(version_of(&read(book, &b).unwrap()), "1");
+        assert_eq!(ids(&trash(book, None, 10, 0).unwrap()).len(), 2);
+        assert_eq!(ids(&trash(book, Some("explicit"), 10, 0).unwrap()), [a.as_str()]);
+        let filter = ListFilter { status: Some("deleted".into()), kind: None, include_deleted: false };
+        assert_eq!(ids(&list_filtered(book, "rules", 10, 0, &filter, false).unwrap()), [c.as_str()]);
+        let filter = ListFilter { status: None, kind: None, include_deleted: true };
+        let both = ids(&list_filtered(book, "rules", 10, 0, &filter, false).unwrap());
+        assert_eq!(both.len(), 2);
+        assert!(both.contains(&b) && both.contains(&c));
+        let req = object(vec![("id", Value::s(&a)), ("expected_revision", Value::n("2")), ("title", Value::s("new"))]);
+        let plan = plan_record_updates(book, &[req]).unwrap();
+        assert_eq!(db.0.join(&plan[0].path), db.path(TOMBSTONE_PLANE, &a));
+        let req = object(vec![("id", Value::s(&a)), ("expected_revision", Value::n("2")), ("status", Value::s("active"))]);
+        assert!(plan_record_updates(book, &[req]).is_err());
+        assert!(update(book, &a, "2", None, None, None, &[("STATUS".into(), "active".into())]).is_err());
+        restore(book, &a, "2").unwrap();
+        assert_eq!(read(book, &a).unwrap().str("status"), Some("active"));
+        assert_eq!(ids(&trash(book, None, 10, 0).unwrap()), [c]);
+    }
+
+    #[test]
+    fn noncanonical_filename_is_not_copied_or_replaced_during_move() {
+        let db = Book::new();
+        let id = db.add("explicit", "renamed");
+        let src = db.path("explicit", &id);
+        let renamed = src.with_file_name("other.json");
+        let before = fs::read(&src).unwrap();
+        fs::rename(src, &renamed).unwrap();
+        assert!(move_plane(db.name(), &id, "rules", "1").is_err());
+        assert_eq!(fs::read(renamed).unwrap(), before);
+        assert!(!db.path("rules", &id).exists());
+        assert_eq!(version_of(&read(db.name(), &id).unwrap()), "1");
+    }
+
+    #[test]
+    fn successful_merge_keeps_both_records_and_their_own_attachments_recoverable() {
+        let db = Book::new();
+        let book = db.name();
+        let a = db.add("rules", "survivor");
+        let b = db.add("explicit", "source");
+        let paths = [db.path("rules", &a), db.path("explicit", &b)];
+        for (i, path) in paths.iter().enumerate() {
+            let dir = crate::attach::dir_for(path);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("proof.txt"), i.to_string()).unwrap();
+            commit_attachment_manifest(path, &crate::attach::render_list(&crate::attach::scan(path).items)).unwrap();
+        }
+        merge(book, &a, &b, None, "2", "2").unwrap();
+        assert_eq!(read(book, &a).unwrap().get("merged_from"), Some(&Value::arr(vec![Value::s(&b)])));
+        assert_eq!(read(book, &b).unwrap().str("merged_into"), Some(a.as_str()));
+        assert_eq!(ids(&trash(book, Some("explicit"), 10, 0).unwrap()), [b.as_str()]);
+        assert!(merge(book, &a, &b, None, "3", "3").is_err());
+        assert_eq!(version_of(&read(book, &a).unwrap()), "3");
+        restore(book, &b, "3").unwrap();
+        for (i, path) in paths.iter().enumerate() {
+            let dir = crate::attach::dir_for(path);
+            assert_eq!(fs::read_to_string(dir.join("proof.txt")).unwrap(), i.to_string());
+            assert_eq!(attachment_record(path).unwrap().attach.unwrap(), crate::attach::render_list(&crate::attach::scan(path).items));
+        }
+    }
+
+    #[test]
+    fn attachments_follow_move_delete_and_restore_without_overwriting_existing_dirs() {
+        let db = Book::new();
+        let book = db.name();
+        let id = db.add("explicit", "multi-folder");
+        let old = db.path("explicit", &id);
+        let new = db.path("profile", &id);
+        let tomb = db.path(TOMBSTONE_PLANE, &id);
+        for suffix in crate::attach::RECOGNISED {
+            let dir = old.with_file_name(format!("{id}-{suffix}"));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("proof.txt"), suffix.as_bytes()).unwrap();
+        }
+        let manifest = crate::attach::render_list(&crate::attach::scan(&old).items);
+        commit_attachment_manifest(&old, &manifest).unwrap();
+        let verify = |path: &Path| {
+            assert_eq!(crate::attach::render_list(&crate::attach::scan(path).items), manifest);
+            assert_eq!(attachment_record(path).unwrap().attach.as_deref(), Some(manifest.as_str()));
+        };
+        let blocked = crate::attach::dir_for(&new);
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("proof.txt"), "unrelated").unwrap();
+        assert!(move_plane(book, &id, "profile", "2").is_err());
+        assert_eq!(fs::read_to_string(blocked.join("proof.txt")).unwrap(), "unrelated");
+        assert!(!new.exists());
+        verify(&old);
+        fs::rename(blocked, db.0.join("unrelated")).unwrap();
+        move_plane(book, &id, "profile", "2").unwrap();
+        assert!(!old.exists() && crate::attach::all_dirs(&old).is_empty());
+        verify(&new);
+        delete(book, &id, "3").unwrap();
+        assert!(!new.exists() && crate::attach::all_dirs(&new).is_empty());
+        verify(&tomb);
+        restore(book, &id, "4").unwrap();
+        assert!(!tomb.exists() && crate::attach::all_dirs(&tomb).is_empty());
+        verify(&new);
+        // 兼容旧版：它曾只移动 JSON，把所有附件遗留在原目录。
+        delete(book, &id, "5").unwrap();
+        for dir in crate::attach::all_dirs(&tomb) {
+            fs::rename(&dir, new.with_file_name(dir.file_name().unwrap())).unwrap();
+        }
+        restore(book, &id, "6").unwrap();
+        verify(&new);
+        assert_eq!(version_of(&read(book, &id).unwrap()), "7");
+    }
+
+    #[test]
+    fn failed_commit_puts_record_and_attachments_back_without_duplicate() {
+        let db = Book::new();
+        let id = db.add("soul", "rollback");
+        let src = db.path("soul", &id);
+        let dst = db.path("rules", &id);
+        let before = fs::read(&src).unwrap();
+        let refs = crate::attach::dir_for(&src);
+        let target_refs = crate::attach::dir_for(&dst);
+        fs::create_dir(&refs).unwrap();
+        fs::write(refs.join("proof"), "evidence").unwrap();
+        let moves = [(refs.clone(), target_refs.clone()), (src.clone(), dst.clone())];
+        let failure = move_then_commit(&moves, || {
+            assert!(dst.is_file() && !src.exists() && target_refs.is_dir());
+            crate::util::write_atomic_cas(&dst, "new", "stale snapshot")
+        }).unwrap_err();
+        assert!(failure.msg().contains("文件在读取之后被改过"));
+        assert_eq!(fs::read(src).unwrap(), before);
+        assert_eq!(fs::read_to_string(refs.join("proof")).unwrap(), "evidence");
+        assert!(!dst.exists() && !target_refs.exists());
+        assert_eq!(read(db.name(), &id).unwrap().str("plane"), Some("soul"));
+    }
+
+    #[test]
+    fn second_cas_failure_restores_first_record_exactly() {
+        let db = Book::new();
+        let id = db.add("rules", "before");
+        let path = db.path("rules", &id);
+        let raw = format!("  {}\n", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &raw).unwrap();
+        let entry = locate_record(&db.0, &id).unwrap().unwrap();
+        // 用同一路径制造确定的二次 CAS 失败：预检通过，第一写使第二份快照过时。
+        let failure = write_record_pair(&entry, &entry.value, &entry, &entry.value).unwrap_err();
+        assert!(failure.msg().contains("文件在读取之后被改过"));
+        assert_eq!(fs::read_to_string(path).unwrap(), raw);
+    }
+
+    #[test]
+    fn search_pages_slice_the_ranked_filtered_results() {
+        let db = Book::new();
+        let first = db.add("rules", "fixture body");
+        let second = db.add("rules", "content only");
+        db.add("explicit", "fixture body");
+        let page = |offset, full| search_filtered(db.name(), "fixture", Some("rules"), 1, offset, SearchFields::All, false, full).unwrap();
+        assert_eq!(ids(&page(0, false)), [first]);
+        let last = page(1, true);
+        assert_eq!(ids(&last), [second]);
+        assert_eq!(last.get("total"), Some(&Value::n("2")));
+        assert_eq!(last.get("offset"), Some(&Value::n("1")));
+        assert!(ids(&page(usize::MAX, false)).is_empty());
+        let regex = |limit, offset| search_filtered(db.name(), "^fixture", Some("all"), limit, offset, SearchFields::Content, true, true).unwrap();
+        let all = ids(&regex(3, 0));
+        assert_eq!(all.len(), 3);
+        assert_eq!(ids(&regex(1, 1)), &all[1..2]);
+    }
+
     #[test]
     fn edit_detects_external_write_even_without_revision_change() {
-        let root = std::env::temp_dir().join(format!("abook-edit-cas-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        let Ok(()) = fs::create_dir(&root) else { panic!("cannot create isolated test root"); };
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-        }
-        let _cleanup = Cleanup(root.clone());
-        let book = root.to_str().unwrap();
-        initialize_layout(book).unwrap();
+        let fixture = Book::new();
+        let book = fixture.name();
         let value = write(book, "explicit", "before", "", "old body").unwrap();
         let id = text(&value, "id").unwrap();
-        let path = record_path(&root, "explicit", &id).unwrap();
+        let path = fixture.path("explicit", &id);
         let mut external = value;
         let Value::Object(map) = &mut external else { panic!("record is not an object"); };
         map.insert("content".into(), Value::s("external write"));

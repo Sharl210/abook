@@ -304,6 +304,8 @@ fn batch_tool(name: &str, desc: &str, properties: Vec<(&str, Value)>, required: 
 }
 
 fn memory_tools() -> Vec<Value> {
+    let page = || ("page", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))]));
+    let offset = || ("offset", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("0"))]));
     vec![
         batch_tool("memory_init", "在不包含旧布局的目录中初始化并锁定六平面记忆布局。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))]))], vec![]),
         batch_tool("memory_context", "读取六个普通记忆平面的计数与凭据域边界。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))]))], vec![]),
@@ -314,8 +316,8 @@ fn memory_tools() -> Vec<Value> {
         batch_tool("memory_write", "写入单条记忆。soul=AI自身稳定身份/风格/行为原则；profile=用户画像/偏好/称呼/稳定环境事实；explicit=用户明确说‘记住/记下来/你记住’的短小关键点、决策或约定。泛称‘沉淀记忆/把这次记下来’时，完整经过与可复用经验写入 long_term/episodic，不默认把整件事放入 explicit；若同轮既有明确要求记住的短点又有完整经过，应分别写入两个平面。只有用户明确要求记住整个经过/整份对象时，才把完整内容写进 explicit。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("plane", obj(vec![("type", Value::s("string")), ("enum", Value::arr(crate::memory_plane::PLANES.iter().map(|p| Value::s(*p)).collect()))])), ("title", obj(vec![("type", Value::s("string"))])), ("read_when", obj(vec![("type", Value::s("string"))])), ("content", obj(vec![("type", Value::s("string"))])), ("body", obj(vec![("type", Value::s("string")), ("description", Value::s("兼容别名，优先使用 content"))]))], vec![Value::s("plane"), Value::s("title"), Value::s("content")]),
         batch_tool("memory_read", "按结构化 ID 读取一条普通记忆。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("id", obj(vec![("type", Value::s("string"))]))], vec![Value::s("id")]),
         batch_tool("memory_list", "分页列出普通记忆平面的活动记录；省略 plane 或传 all 时列出全部六个平面。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("plane", obj(vec![("type", Value::s("string")), ("enum", Value::arr(std::iter::once(Value::s("all")).chain(crate::memory_plane::PLANES.iter().map(|p| Value::s(*p))).collect()))])), ("limit", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1")), ("maximum", Value::n("500"))])), ("offset", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("0"))])), ("status", obj(vec![("type", Value::s("string")), ("description", Value::s("只看该状态的记录：active 或 deleted"))])), ("kind", obj(vec![("type", Value::s("string")), ("description", Value::s("只看该 KIND 的记录，如 DECISION"))])), ("include_deleted", obj(vec![("type", Value::s("boolean")), ("description", Value::s("true 时把软删记录一并列出，可当回收站用"))])), ("full", obj(vec![("type", Value::s("boolean")), ("description", Value::s("true 时返回完整记录；默认只给 id/title/plane/revision/preview 等定位字段，省约 85% 体积"))]))], vec![]),
-        batch_tool("memory_search", "在指定普通记忆平面搜索标题、正文和 read_when。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("query", obj(vec![("type", Value::s("string"))])), ("plane", obj(vec![("type", Value::s("string"))])), ("limit", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))])), ("field", obj(vec![("type", Value::s("string")), ("description", Value::s("限定检索字段：all/title/content/read-when"))])), ("regex", obj(vec![("type", Value::s("boolean")), ("description", Value::s("true 时把 query 当正则"))])), ("full", obj(vec![("type", Value::s("boolean")), ("description", Value::s("true 时返回完整记录；默认只给 id/title/plane/revision/preview，省约 85% 体积"))]))], vec![Value::s("query")]),
-        batch_tool("memory_recall", "memory_search 的历史事实召回入口。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("query", obj(vec![("type", Value::s("string"))])), ("plane", obj(vec![("type", Value::s("string"))])), ("limit", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))]))], vec![Value::s("query")]),
+        batch_tool("memory_search", "在指定普通记忆平面搜索标题、正文和 read_when。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("query", obj(vec![("type", Value::s("string"))])), ("plane", obj(vec![("type", Value::s("string"))])), ("limit", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))])), page(), offset(), ("field", obj(vec![("type", Value::s("string")), ("description", Value::s("限定检索字段：all/title/content/read-when"))])), ("regex", obj(vec![("type", Value::s("boolean")), ("description", Value::s("true 时把 query 当正则"))])), ("full", obj(vec![("type", Value::s("boolean")), ("description", Value::s("true 时返回完整记录；默认只给 id/title/plane/revision/preview，省约 85% 体积"))]))], vec![Value::s("query")]),
+        batch_tool("memory_recall", "memory_search 的历史事实召回入口。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("query", obj(vec![("type", Value::s("string"))])), ("plane", obj(vec![("type", Value::s("string"))])), ("limit", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))])), page(), offset()], vec![Value::s("query")]),
         batch_tool("memory_update", "按 expected_revision 更新一条普通记忆。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时自动推导"))])), ("id", obj(vec![("type", Value::s("string"))])), ("expected_revision", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))])), ("title", obj(vec![("type", Value::s("string"))])), ("read_when", obj(vec![("type", Value::s("string"))])), ("content", obj(vec![("type", Value::s("string"))])), ("body", obj(vec![("type", Value::s("string")), ("description", Value::s("兼容别名，优先使用 content"))])), ("fields", obj(vec![("type", Value::s("object")), ("description", Value::s("头部字段键值对对象，数组值按逗号拼接"))]))], vec![Value::s("id"), Value::s("expected_revision")]),
         batch_tool("memory_delete", "按 expected_revision 软删除一条普通记忆。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时按二进制所在目录→ABOOK_ROOT→~/AgentsBook 自动推导"))])), ("id", obj(vec![("type", Value::s("string"))])), ("expected_revision", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))]))], vec![Value::s("id"), Value::s("expected_revision")]),
         batch_tool("memory_move_plane", "按 expected_revision 把一条记录移到另一个平面，保留 ID 与关系链接。", vec![("root", obj(vec![("type", Value::s("string")), ("description", Value::s("可选：记忆库根。省略时自动推导"))])), ("id", obj(vec![("type", Value::s("string"))])), ("to_plane", obj(vec![("type", Value::s("string")), ("enum", Value::arr(crate::memory_plane::PLANES.iter().map(|p| Value::s(*p)).collect()))])), ("expected_revision", obj(vec![("type", Value::s("integer")), ("minimum", Value::n("1"))]))], vec![Value::s("id"), Value::s("to_plane"), Value::s("expected_revision")]),
@@ -337,7 +339,7 @@ fn direct_memory_call(name: &str, args: &Value) -> Value {
             "memory_write" => &["root", "plane", "title", "read_when", "content", "body"][..],
             "memory_read" => &["root", "id"][..],
             "memory_list" => &["root", "plane", "limit", "offset", "status", "kind", "include_deleted", "full"][..],
-            "memory_search" | "memory_recall" => &["root", "query", "plane", "limit", "per_page", "field", "regex", "full"][..],
+            "memory_search" | "memory_recall" => &["root", "query", "plane", "limit", "per_page", "page", "offset", "field", "regex", "full"][..],
             "memory_grep" => &["root", "pattern", "query", "plane", "context", "regex"][..],
             "memory_trash" => &["root", "plane", "page", "per_page", "limit"][..],
             "memory_history" => &["root", "id", "per_page", "limit"][..],
@@ -400,8 +402,11 @@ fn direct_memory_call(name: &str, args: &Value) -> Value {
                 let plane = scalar_text(args, "plane");
                 let limit = scalar_text(args, "limit")
                     .or_else(|| scalar_text(args, "per_page"))
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(20);
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(20).clamp(1, 500);
+                let page = scalar_text(args, "page").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+                let offset = scalar_text(args, "offset").and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| page.saturating_sub(1).saturating_mul(limit));
                 let fields = match scalar_text(args, "field").as_deref() {
                     Some(v) if v.eq_ignore_ascii_case("title") => crate::memory_plane::SearchFields::Title,
                     Some(v) if v.eq_ignore_ascii_case("content") || v.eq_ignore_ascii_case("body") => crate::memory_plane::SearchFields::Content,
@@ -409,7 +414,7 @@ fn direct_memory_call(name: &str, args: &Value) -> Value {
                     _ => crate::memory_plane::SearchFields::All,
                 };
                 let regex = matches!(args.get("regex"), Some(Value::Bool(true)));
-                crate::memory_plane::search_filtered(&root, &query, plane.as_deref(), limit, fields, regex, matches!(args.get("full"), Some(Value::Bool(true))))
+                crate::memory_plane::search_filtered(&root, &query, plane.as_deref(), limit, offset, fields, regex, matches!(args.get("full"), Some(Value::Bool(true))))
                     .map_err(|e| e.msg().to_string())
             }
             "memory_grep" => {
@@ -426,13 +431,13 @@ fn direct_memory_call(name: &str, args: &Value) -> Value {
                 let plane = scalar_text(args, "plane");
                 let limit = scalar_text(args, "per_page")
                     .or_else(|| scalar_text(args, "limit"))
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(20);
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(20).clamp(1, 500);
                 let page = scalar_text(args, "page")
                     .and_then(|s| s.parse::<usize>().ok())
                     .unwrap_or(1)
                     .max(1);
-                crate::memory_plane::trash(&root, plane.as_deref(), limit, (page - 1) * limit)
+                crate::memory_plane::trash(&root, plane.as_deref(), limit, (page - 1).saturating_mul(limit))
                     .map_err(|e| e.msg().to_string())
             }
             "memory_history" => {

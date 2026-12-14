@@ -36,7 +36,8 @@ fn body(a: &Args) -> R<String> {
 }
 
 fn page_args(a: &Args) -> (usize, usize) {
-    let limit = a.num("limit").or_else(|| a.num("per-page")).unwrap_or(100).max(1) as usize;
+    // 偏移量必须按后端实际页长算，不能让超大 --limit 跨过中间一段。
+    let limit = a.num("limit").or_else(|| a.num("per-page")).unwrap_or(100).clamp(1, 500) as usize;
     let page = a.num("page").unwrap_or(1).max(1) as usize;
     let offset = a.num("offset").map(|v| v.max(0) as usize).unwrap_or_else(|| page.saturating_sub(1).saturating_mul(limit));
     (limit, offset)
@@ -52,6 +53,25 @@ pub(crate) fn search_page_args(a: &Args) -> R<(usize, usize)> {
         parse("page")?.unwrap_or(1).saturating_sub(1).saturating_mul(limit)
     };
     Ok((limit, offset))
+}
+
+#[cfg(test)]
+#[test]
+fn memory_pages_handle_cli_aliases_offset_and_the_effective_limit() {
+    let args = |cmd: &str, opts: &[&str]| {
+        let argv: Vec<_> = ["memory", cmd].into_iter().chain(opts.iter().copied()).map(str::to_string).collect();
+        Args::parse(&argv).unwrap()
+    };
+    for name in ["search", "recall"] {
+        let a = args(name, &["--limit", "3", "--page", "2"]);
+        assert_eq!(search_page_args(&a).unwrap(), (3, 3));
+        let a = args(name, &["--per-page", "3", "--offset", "4", "--page", "2"]);
+        assert_eq!(search_page_args(&a).unwrap(), (3, 4));
+    }
+    for name in ["list", "trash"] {
+        let a = args(name, &["--limit", "501", "--page", "2"]);
+        assert_eq!(page_args(&a), (500, 500));
+    }
 }
 
 fn field_value(value: &mcp_json::Value, field: &str) -> Option<mcp_json::Value> {
@@ -216,11 +236,13 @@ pub fn cmd_memory(a: &Args) -> R<i32> {
                 Some(name) => return usage(format!("未知检索字段 `{name}`；可用 all/title/content/read-when")),
                 None => memory_plane::SearchFields::All,
             };
+            let (limit, offset) = search_page_args(a)?;
             emit(memory_plane::search_filtered(
                 &root,
                 required(a, "query")?,
                 a.get("plane"),
-                a.num("per-page").unwrap_or(20) as usize,
+                limit,
+                offset,
                 fields,
                 a.has("regex"),
                 a.has("full"),
@@ -240,12 +262,10 @@ pub fn cmd_memory(a: &Args) -> R<i32> {
             a.num("context").unwrap_or(0) as usize,
             a.has("regex"),
         )?),
-        "trash" | "deleted" => emit(memory_plane::trash(
-            &root,
-            a.get("plane"),
-            page_args(a).0,
-            page_args(a).1,
-        )?),
+        "trash" | "deleted" => {
+            let (limit, offset) = page_args(a);
+            emit(memory_plane::trash(&root, a.get("plane"), limit, offset)?)
+        }
         "history" | "log" => emit(memory_plane::history(
             &root,
             required(a, "id")?,
