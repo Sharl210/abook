@@ -1,0 +1,16 @@
+{"schema":"abook-downloads/1","version":"1.10.0","files":[
+{"target":"aarch64-apple-darwin","os":"macos","arch":"aarch64","libc":"libSystem","file":"aarch64-apple-darwin/abook","size":2153536,"sha256":"3f59ef57f36a22178beefe022aa82ab5b83e60506926d5ca7bd98c8ebad3c2ac"},
+{"target":"aarch64-linux-android","os":"android","arch":"aarch64","libc":"bionic","file":"aarch64-linux-android/abook","size":2567616,"sha256":"4f1c2b3af7c29abbb2ecbf8b215aa6266f0b6b234573471c2fc612f5b5899743"},
+{"target":"aarch64-pc-windows-gnullvm","os":"windows","arch":"aarch64","libc":"mingw-llvm","file":"aarch64-pc-windows-gnullvm/abook.exe","size":2500096,"sha256":"26f17ec8e6133a6071bb6f108fc4f312e1f199f46410e11812f7c24b7865a80b"},
+{"target":"aarch64-unknown-linux-musl","os":"linux","arch":"aarch64","libc":"musl","file":"aarch64-unknown-linux-musl/abook","size":2572624,"sha256":"234fa5f8ca796ee7208220037074d60e1c83235e56373d423896e984ccb98f3f"},
+{"target":"armv7-linux-androideabi","os":"android","arch":"armv7","libc":"bionic","file":"armv7-linux-androideabi/abook","size":1937212,"sha256":"66c4a3c351b1a8193128bc92387a4013140f1c4349dc64eaba6267feb037d054"},
+{"target":"armv7-unknown-linux-musleabihf","os":"linux","arch":"armv7","libc":"musl","file":"armv7-unknown-linux-musleabihf/abook","size":2755212,"sha256":"6428b81fb0037aad097c446d75e1735251f327290cf58bef4d63a3e48fbdefdc"},
+{"target":"i686-linux-android","os":"android","arch":"i686","libc":"bionic","file":"i686-linux-android/abook","size":3213476,"sha256":"996f4c9275106eb05a232ceb642387d215e9eb1a2b22744da785d8e0a3d38775"},
+{"target":"i686-pc-windows-gnullvm","os":"windows","arch":"i686","libc":"mingw-llvm","file":"i686-pc-windows-gnullvm/abook.exe","size":2741760,"sha256":"33f75a9ab261a62892a3f2ce7cf0a56c92c8558258134292a4e615e080464339"},
+{"target":"i686-unknown-linux-musl","os":"linux","arch":"i686","libc":"musl","file":"i686-unknown-linux-musl/abook","size":2971560,"sha256":"12f6086ca2bd2b13e71c331dd29f1b9fa638053a50a2279d162f116c7d60b3d8"},
+{"target":"loongarch64-unknown-linux-gnu","os":"linux","arch":"loongarch64","libc":"glibc","file":"loongarch64-unknown-linux-gnu/abook","size":3877768,"sha256":"140cd8f84c7d435359bb8f4a27b6f33297390f6be2cd25609bd46136bee99cef"},
+{"target":"riscv64gc-unknown-linux-gnu","os":"linux","arch":"riscv64","libc":"glibc","file":"riscv64gc-unknown-linux-gnu/abook","size":3227024,"sha256":"d6ab8e638a1bf2976f6ea4754f154d62344db51073282e32770cc798e0113b03"},
+{"target":"x86_64-apple-darwin","os":"macos","arch":"x86_64","libc":"libSystem","file":"x86_64-apple-darwin/abook","size":2741000,"sha256":"1a6bcfc4a4b0602532c2907d22b63c07e10b9c0026985e52847626250adfbd85"},
+{"target":"x86_64-linux-android","os":"android","arch":"x86_64","libc":"bionic","file":"x86_64-linux-android/abook","size":3180296,"sha256":"329f67499b5e8952fdbc0dc4dfd8364276851ca13bc37a815c4949d765de6f25"},
+{"target":"x86_64-pc-windows-gnullvm","os":"windows","arch":"x86_64","libc":"mingw-llvm","file":"x86_64-pc-windows-gnullvm/abook.exe","size":2895872,"sha256":"66909edaa3e24a645cbd12b85bb627da227d64323810948238ce56cef6144c40"},
+{"target":"x86_64-unknown-linux-musl","os":"linux","arch":"x86_64","libc":"musl","file":"x86_64-unknown-linux-musl/abook","size":3288200,"sha256":"cae0668ca98b4e5bf3b4eff90237abab21233cebbaf1d5598cff1ca2c23c940e"}]}
