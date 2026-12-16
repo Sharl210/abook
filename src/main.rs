@@ -49,6 +49,9 @@ mod memory_plane;
 mod cmd_memory;
 mod theme;
 mod txn;
+mod transfer;
+mod transfer_archive;
+mod transfer_merge;
 
 use std::io::IsTerminal;
 
@@ -71,7 +74,7 @@ pub(crate) fn help_text_public() -> String {
 
 fn help_text() -> String {
     format!(
-        r#"abook {VERSION} — 记忆库命令行工具（单二进制，零依赖）
+        r#"abook {VERSION} — 记忆库命令行工具（单二进制，无需另装依赖）
 
 用法: abook [mcp] [stdio]        非交互无参数/显式 mcp 启动 MCP stdio
       abook cli <命令> [参数...] 强制走 CLI；已有 abook <命令> 保持兼容
@@ -80,6 +83,12 @@ fn help_text() -> String {
   abook detect              我在什么平台、工具装好没有、该用哪个架构包
   abook help                本帮助
   abook selftest            内置自检（解析/校验/正则/模糊/搜索分级）
+
+═══ 整库迁移 ═══
+  export --zip FILE         导出整库，ZIP 内带 SHA-256 清单；不覆盖已有文件
+  import --zip FILE --mode merge|replace
+                            校验后融合去重或完全替换；原库保留供回退
+  两个命令均支持 --root PATH 和 --json。ZIP 含保险箱，请妥善保管。
 
 ═══ 读：了解库 ═══
   init [--root PATH]        初始化一个空记忆库（含地图、名册、保险箱）
@@ -1116,6 +1125,7 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 fn memory_route_args(a: &Args) -> R<Option<Args>> {
+    if a.cmd == "export" && a.has("zip") { return Ok(None); }
     let supported = ["paths", "index", "list", "show", "get", "cat", "search", "recall", "export", "state", "stats", "write", "add", "update", "edit", "delete", "rm", "restore", "set", "append", "patch"];
     if !supported.contains(&a.cmd.as_str()) { return Ok(None); }
     let root = crate::util::resolve_root(a);
@@ -1313,7 +1323,8 @@ fn routes() -> &'static [(&'static str, Handler)] {
         ("path", cmd_path::cmd_path),
         ("attach", attach::cmd_attach),
         ("budget", cmd_view::cmd_budget),
-        ("export", cmd_view::cmd_export),
+        ("export", transfer::cmd_export),
+        ("import", transfer::cmd_import),
         // -- write
         ("write", cmd_write::cmd_write),
         ("add", cmd_write::cmd_write),

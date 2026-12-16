@@ -1,12 +1,18 @@
 # abook 命令参考
 
-单二进制、零依赖。新客户端优先启动 `abook mcp`，通过 `server/discover`、`tools/list`、`memory_help` 和 spec/resources 发现接口。普通记忆使用六个平面：`soul`、`rules`、`profile`、`explicit`、`long_term`、`episodic`；凭据只通过独立 vault 工具访问。正文通过结构化参数传输。
+单二进制，无需额外安装 ZIP 工具。新客户端优先启动 `abook mcp`，通过 `server/discover`、`tools/list`、`memory_help` 和 spec/resources 发现接口。普通记忆使用六个平面：`soul`、`rules`、`profile`、`explicit`、`long_term`、`episodic`；凭据只通过独立 vault 工具访问。正文通过结构化参数传输。
 
 全部命令都接受 `--root <路径>`；不传时库根就是程序自己所处的目录（其中含 `Global.md`/`Index.md` 时），再退到 `~/AgentsBook`。`ABOOK_ROOT` 仅作老脚本兼容。
 
 `abook help` 里列了每个命令实际接受哪些参数——写错参数名会被直接拒绝，不会静默忽略。
 
 旧 `write`、`promote`、`demote`、`candidate`、`canonical` 命令只用于历史库兼容、迁移和旧脚本，不属于新的 MCP 记忆生命周期。下方逐命令参数表是**旧 CLI 兼容参考**，其中路径与 `--approve` 语义只适用于旧目录格式；新客户端应使用上文 MCP 平面工具，不把这些旧生命周期规则套用到 MCP。
+
+## 整库 ZIP（仅本机 CLI）
+
+- `abook export --zip FILE [--root ROOT] [--json]`：在库外新建 ZIP，保护已有文件，内置 SHA-256 清单。
+- `abook import --zip FILE --mode merge|replace [--root ROOT] [--json]`：先核对归档与清单。`merge` 融合去重，`replace` 完全替换库数据；不选模式不执行。
+- 包含保险箱原文件，不加密整包。清单校验证明归档自洽，不证明来自可信来源。导入已有库后，原库的路径见输出。
 
 ## 读：了解库
 

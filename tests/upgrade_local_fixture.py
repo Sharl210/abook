@@ -5,7 +5,11 @@ import hashlib,json,os,pathlib,shutil,subprocess,sys,tempfile
 def main(binary):
  src=pathlib.Path(binary).resolve(); payload=src.read_bytes(); digest=hashlib.sha256(payload).hexdigest()
  ver=subprocess.check_output([str(src),'version'],text=True).strip(); version=ver.split()[1]
- target='aarch64-linux-android' if 'android/aarch64' in ver else 'x86_64-unknown-linux-musl'
+ # 目标名按真实架构推导：本机是 linux/aarch64 时，写死 x86_64 会去要一个本平台不存在的源。
+ platform=ver.split('(')[1].split(')')[0]; os_name,arch=platform.split('/')
+ target={'aarch64-linux-android':'aarch64-linux-android','aarch64':'aarch64-unknown-linux-musl',
+         'x86_64':'x86_64-unknown-linux-musl'}.get(f'{arch}-{os_name}' if os_name=='android' else arch,
+                                                {'aarch64':'aarch64-unknown-linux-musl','x86_64':'x86_64-unknown-linux-musl'}[arch])
  with tempfile.TemporaryDirectory(prefix='abook-upgrade-fixture-') as td:
   root=pathlib.Path(td); install=root/'install'; install.mkdir(); exe=install/('abook.exe' if os.name=='nt' else 'abook'); shutil.copy2(src,exe); exe.chmod(0o755)
   env=os.environ.copy(); env['ABOOK_ROOT']=str(root/'memory-root')

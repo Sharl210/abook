@@ -325,7 +325,7 @@ if [ -n "${ABOOK_BASE_URL:-}" ]; then
 else
   # release 资产是平铺的 abook-<triple>[.exe]；downloads 分支里同一样东西
   # 放在 <triple>/abook[.exe]。两个形态不同，不能套同一个模板。
-  dl_triple="${target}"
+  dl_triple="${target%.exe}"
   case "$name" in *.exe) dl_suffix=".exe" ;; *) dl_suffix="" ;; esac
   DL_PATH="$dl_triple/abook$dl_suffix"
 

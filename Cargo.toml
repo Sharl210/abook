@@ -1,11 +1,32 @@
 [package]
 name = "abook"
-version = "1.9.7"
+version = "1.10.0"
 edition = "2021"
-rust-version = "1.70"
-description = "AgentsBook memory book CLI: single-binary, zero-dependency memory store operations"
+rust-version = "1.89"
+description = "AgentsBook memory book CLI: single-binary memory store operations with whole-library ZIP transfer"
 license = "MIT"
 repository = "https://github.com/Sharl210/abook"
+
+# 整库 ZIP 传输只需要「读一个 ZIP、写一个 ZIP」这一件事。
+#
+# 选 zip 9.x 而不是 2.x/4.x 是安全要求，不是偏好：RUSTSEC-2026-0367/0368/0369/
+# 0546/0548 覆盖了 9.0.0 之前的路径穿越与非对称覆盖问题，补丁全在 9.x 线上。
+#
+# `default-features = false` 关掉了 aes-crypto、bzip2、deflate64、lzma、ppmd、
+# xz、zstd 与 zopfli —— 我们只写 Stored/Deflated，读也只接受这两种。压缩后端
+# 用 flate2 的 `rust_backend`（miniz_oxide），是纯 Rust 实现，交叉编译到
+# musl/Android/Windows 时不需要任何 C 工具链；这一点对本项目的多目标发布是
+# 硬要求，不能用默认的 zlib-rs/系统 zlib 途径换。
+#
+# Cargo.toml 里的 `rust-version` 因此从 1.70 升到 1.89（zip 9.x 的 MSRV）。
+[dependencies]
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# 只为 renameat2(RENAME_NOREPLACE)：ZIP 发布必须原子且不覆盖目标。共享存储
+# （/sdcard 这类 FUSE）不支持硬链接，只靠 link+unlink 会走到「拒绝导出」。
+libc = "0.2"
 
 # 类型检查用：让 macOS / Windows 的截断防护实现能在本机（Linux）过一遍
 # `cargo check`。平时不开，只在验证跨平台代码时显式启用。

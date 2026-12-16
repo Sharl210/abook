@@ -35,7 +35,8 @@ pub const SPEC: &[(&str, &str, &str, &str, &str)] = &[
     ("diff", "page,per-page", "json", "两条记录差异", "@any @any"),
     // body 在 write/update 等变更命令中是真实值参数，在 recall/read 中仍是输出选择开关；解析器按命令上下文区分。
     ("recall", "q,limit,page,per-page,all,include-promoted,raw,lib", "all,body,raw,include-promoted,json", "召回", "--limit 2"),
-    ("export", "lib,format,out,include-deleted,page,per-page", "include-deleted,json", "导出", "--format json"),
+    ("export", "lib,format,out,include-deleted,page,per-page,zip", "include-deleted,json", "--zip FILE 导出整库和内部 SHA-256 清单；无 --zip 时保留记录导出", "--zip memory.zip --root /path/to/book"),
+    ("import", "zip,mode", "json", "--zip FILE --mode merge|replace；先校验，再选择融合去重或完全替换", "--zip memory.zip --mode merge --root /path/to/book"),
     ("index", "limit,page,per-page,plane", "json", "Index.md 路由 + 预加载平面；--plane D5 取该条全文", "--plane D5"),
     ("atlas", "card,page,per-page", "json", "地图分支", ""),
     ("recent", "limit,page,per-page", "json", "最近变更", "--limit 2"),

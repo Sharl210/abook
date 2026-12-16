@@ -288,6 +288,11 @@ fn is_composite_root(route: &str) -> bool {
 }
 
 fn compatibility_exposure(command: &str) -> Exposure {
+    if command == "import" {
+        return Exposure::CompatibilityOnly {
+            reason: "整库 ZIP 导入仅供本机 CLI 使用，不对 MCP 客户端开放。".to_string(),
+        };
+    }
     let mut parts = command.split_whitespace();
     let first = parts.next().unwrap_or(command);
     let second = parts.next();
@@ -778,7 +783,7 @@ mod tests {
         let public = public_tools();
         // 这里只列真正属于旧 candidate/canonical 记录模型的工具：它们已有 memory_*
         // 替代入口，继续隐藏是故意的。
-        for name in ["abook_write", "abook_add", "abook_update", "abook_delete", "abook_show", "abook_list", "abook_search", "abook_export", "abook_branch", "abook_init"] {
+        for name in ["abook_write", "abook_add", "abook_update", "abook_delete", "abook_show", "abook_list", "abook_search", "abook_export", "abook_import", "abook_branch", "abook_init"] {
             assert!(!public.iter().any(|tool| tool.name == name), "legacy tool {name} must not be public");
         }
         // 库维护与只读导航必须公开：它们与旧记录模型无关，而提示词要求"能用 MCP

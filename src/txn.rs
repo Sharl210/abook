@@ -238,6 +238,25 @@ impl Journal {
     }
 }
 
+/// ZIP transfer does not carry the local journal or its staged files. Never
+/// discard the only recovery information for an in-flight write.
+pub(crate) fn ensure_transfer_ready(root: &Path) -> R<()> {
+    let path = root.join(JOURNAL_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {},
+        Ok(_) => return Err(EE::Integrity("事务 journal 不是普通文件".to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    let journal = Journal::load(path)?;
+    let mut phases = BTreeMap::new();
+    for entry in &journal.entries { phases.insert(entry.transaction.as_str(), entry.phase); }
+    if phases.values().any(|p| matches!(p, Phase::Applying | Phase::RecoveryRequired | Phase::RollingBack)) {
+        return Err(EE::Blocked("库有未完成的写入事务；请先使用 recover 检查并处理，再导出或导入 ZIP".to_string()));
+    }
+    Ok(())
+}
+
 /// 事务对象。库锁不在这里取得，必须由调用方在整个生命周期外层持有。
 pub struct Transaction {
     pub root: PathBuf,

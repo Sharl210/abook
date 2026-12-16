@@ -156,7 +156,7 @@ pub const KNOWN_PARAMS: &[&str] = &[
     "query", "read-when", "reason", "related", "root", "scope", "session", "show",
     "since", "size", "slug", "source", "staging-root", "status", "stdin", "summary", "supersedes",
     "tag", "target", "task", "text", "tier", "title", "to", "to-plane", "token",
-    "uncertainty", "url", "value", "with", "within",
+    "uncertainty", "url", "value", "with", "within", "zip",
 ];
 
 const BOOLS: &[&str] = &[
@@ -1689,7 +1689,12 @@ impl LibLock {
         // Directory-level migrations rename the live root; an in-root lock would
         // move into the backup and leave the new live tree unlocked mid-switch.
         let absolute = if root.is_absolute() { root.to_path_buf() } else { std::env::current_dir()?.join(root) };
-        let normalized = fs::canonicalize(&absolute).unwrap_or(absolute);
+        let normalized = fs::canonicalize(&absolute).unwrap_or_else(|_| {
+            match (absolute.parent().and_then(|p| fs::canonicalize(p).ok()), absolute.file_name()) {
+                (Some(parent), Some(name)) => parent.join(name),
+                _ => absolute,
+            }
+        });
         let parent = normalized.parent().ok_or_else(|| EE::Usage("无法解析库根的父目录以获取锁".into()))?;
         fs::create_dir_all(parent)?;
         let digest = crate::sha256::digest_hex(normalized.to_string_lossy().as_bytes());
@@ -1704,7 +1709,9 @@ impl LibLock {
                 Ok(mut f) => {
                     use std::io::Write;
                     let _ = write!(f, "{} {}\n", std::process::id(), now_secs());
-                    return Ok(LibLock { path });
+                    let lock = LibLock { path };
+                    crate::transfer::recover_interrupted(&normalized)?;
+                    return Ok(lock);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     // Break a lock left behind by a killed process.

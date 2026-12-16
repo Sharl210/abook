@@ -5,7 +5,19 @@
 记忆不是聊天记录，是可以跨会话复用的知识：某次排障的根因、某个平台版本的差异、
 某个坑的绕法。这些内容需要有地方放、能被找回来、能被信任。abook 负责这件事。
 
-## 六平面维护（v1.9.7）
+## 整库备份与迁移
+
+```sh
+abook export --zip /path/to/memory.zip --root /path/to/library
+abook import --zip /path/to/memory.zip --root /path/to/library --mode merge
+```
+
+- `export --zip` 导出六个普通平面、软删记录、附件、保险箱和库内迁移资料。不覆盖已有 ZIP，也不把 ZIP 写入库内。`memory export` 的按记录导出不变。
+- `import` 先核对 ZIP 内置的 SHA-256 清单，再写入目标。`--mode merge` 保留两边独有的资料，归并内容、元数据和附件都相同的记录；遇到不能安全合并的同 ID 不同内容等冲突时，导入停止，原库不变。`--mode replace` 用归档替换目标的库数据，不保留目标独有的记忆和凭据。没有默认模式。
+- 两个命令均支持 `--json`。对已有库成功写入时，输出会给出原库备份的路径。ZIP 不包含本机二进制、Git 元数据、可重建索引或进行中的事务。导入使用六平面格式，旧双库先按 `migrate` 迁移。
+- 内置校验可发现损坏或与清单不一致的文件，不能证明来源。ZIP 本身**没有加密**，保险箱按原存储格式保存，普通记忆与附件也包含在内。只导入可信来源的 ZIP，并妥善保管 ZIP 和原库备份。
+
+## 六平面维护
 
 - `memory search` 和 `memory recall` 支持 `--limit` / `--page` 或从零开始的 `--offset`。显式偏移优先。对应的 MCP 工具也接受 `page` 和 `offset`。结果的 `total` 表示命中总数。
 - `memory trash --plane <层>` 既查原位软删的记录，也查移入回收站的记录。按逻辑归属筛选。要恢复请先查当前版本，用 `memory restore --id <ID> --expect-revision <版本>`。
@@ -27,7 +39,7 @@
 ## 安装
 
 ```sh
-curl -sSfL https://raw.githubusercontent.com/Sharl210/abook/downloads/install.sh | sh
+curl -sSfL https://raw.githubusercontent.com/Sharl210/abook/main/install.sh | sh
 ```
 
 或者从 release 下载对应架构的二进制，**放进你的记忆库根目录**（默认

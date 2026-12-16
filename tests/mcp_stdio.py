@@ -115,6 +115,7 @@ def test_modern():
         names = [x["name"] for x in tools["tools"]]
         assert names == sorted(names)
         assert len(names) == len(set(names))
+        assert 'abook_import' not in names and 'abook_export' not in names
         write_tool = next(tool for tool in tools["tools"] if tool["name"] == "memory_write")
         write_description = write_tool["description"]
         assert "明确说‘记住/记下来/你记住’的短小关键点" in write_description

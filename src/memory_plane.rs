@@ -180,6 +180,30 @@ fn legacy_value(path: &Path, plane: &str, raw: &str) -> R<Value> {
         ("revision", Value::n(revision.to_string())), ("status", Value::s(status)),
     ]))
 }
+/// Read a native or migrated record for ZIP transfer without touching its files.
+pub(crate) fn transfer_record_value(path: &Path, plane: &str) -> R<Value> {
+    let raw = fs::read_to_string(path)?;
+    let value = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("md") => legacy_value(path, plane, &raw)?,
+        Some("json") => mcp_json::parse(&raw).map_err(|_| err(format!("记录 JSON 无效：{}", path.display())))?,
+        _ => return Err(err("ZIP 记录类型不支持")),
+    };
+    let id_ok = value.str("id").is_some_and(valid_id);
+    let logical = value.str("plane");
+    let status = value.str("status");
+    let plane_ok = if plane == TOMBSTONE_PLANE {
+        status == Some("deleted") && logical.is_some_and(|p| PLANES.contains(&p) || p == TOMBSTONE_PLANE)
+    } else { logical == Some(plane) };
+    let filename_ok = path.extension().and_then(|ext| ext.to_str()) != Some("json")
+        || path.file_stem().and_then(|stem| stem.to_str()) == value.str("id");
+    if !id_ok || !plane_ok || !filename_ok || !matches!(status, Some("active" | "deleted"))
+        || value.str("title").is_none() || value.str("content").is_none()
+        || text(&value, "revision").and_then(|v| v.parse::<u64>().ok()).filter(|&v| v > 0).is_none() {
+        return Err(err(format!("记录身份、平面或结构无效：{}", path.display())));
+    }
+    Ok(value)
+}
+
 fn legacy_update(located: &LocatedRecord, expected: &Value, title: Option<&str>, read_when: Option<&str>, content: Option<&str>, status: Option<&str>, fields: &[(String, String)]) -> R<Value> {
     let raw = &located.raw;
     let mut record = crate::rec::Record::parse_str(raw, &located.path, crate::rec::Lib::Canonical)?;
